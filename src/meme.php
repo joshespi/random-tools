@@ -75,7 +75,7 @@ include 'includes/header.php';
         <div id="editorPanel" class="rounded-xl border border-zinc-800 bg-zinc-925 p-4"></div>
 
         <button onclick="downloadMeme()"
-                class="w-full py-3 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
             Download PNG
         </button>
     </div>
@@ -119,7 +119,7 @@ function renderTemplateGrid() {
     const el = document.getElementById('templateGrid');
     el.innerHTML = TEMPLATES.map(tpl => `
         <button onclick="setBackground('${tpl.id}')" title="${tpl.name}"
-                class="aspect-square rounded-lg border-2 transition-colors ${bg.id === tpl.id ? 'border-red-600' : 'border-zinc-800 hover:border-zinc-600'}"
+                class="aspect-square rounded-lg border-2 transition-colors ${bg.id === tpl.id ? 'border-copper-600' : 'border-zinc-800 hover:border-zinc-600'}"
                 style="${templatePreviewStyle(tpl)}"></button>
     `).join('');
 }
@@ -147,7 +147,7 @@ function setAspect(w, h) {
 function highlightAspect() {
     const buttons = document.querySelectorAll('.aspect-btn');
     setActiveButton(buttons, b => b.dataset.aspect === currentAspect,
-        ['bg-red-700', 'border-red-700', 'text-white'],
+        ['bg-copper-700', 'border-copper-700', 'text-white'],
         ['bg-zinc-800', 'border-zinc-700', 'text-zinc-300']);
 }
 
@@ -421,7 +421,7 @@ function renderLayerList() {
     `).join('');
 }
 
-const ALIGN_ACTIVE   = ['bg-red-700', 'border-red-700', 'text-white'];
+const ALIGN_ACTIVE   = ['bg-copper-700', 'border-copper-700', 'text-white'];
 const ALIGN_INACTIVE = ['bg-zinc-800', 'border-zinc-700', 'text-zinc-400'];
 
 function updateEditorPanel() {
@@ -436,7 +436,7 @@ function updateEditorPanel() {
             <div>
                 <label class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Text</label>
                 <textarea rows="2" oninput="updateLayer('text', this.value)"
-                          class="mt-1 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-red-600 resize-none">${escHtml(layer.text)}</textarea>
+                          class="mt-1 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600 resize-none">${escHtml(layer.text)}</textarea>
             </div>
             <div class="flex items-center gap-3">
                 <label class="text-xs text-zinc-500 font-medium uppercase tracking-widest w-16 shrink-0">Size</label>
@@ -448,7 +448,7 @@ function updateEditorPanel() {
                     <input type="color" value="${layer.color}" oninput="updateLayer('color', this.value)" class="w-8 h-8 rounded bg-zinc-800 border border-zinc-700 cursor-pointer">
                 </label>
                 <label class="flex items-center gap-2 text-xs text-zinc-500">
-                    <input type="checkbox" ${layer.stroke ? 'checked' : ''} onchange="updateLayer('stroke', this.checked)" class="accent-red-600">
+                    <input type="checkbox" ${layer.stroke ? 'checked' : ''} onchange="updateLayer('stroke', this.checked)" class="accent-copper-600">
                     <span>Outline</span>
                     <input type="color" value="${layer.strokeColor}" oninput="updateLayer('strokeColor', this.value)" class="w-8 h-8 rounded bg-zinc-800 border border-zinc-700 cursor-pointer">
                 </label>

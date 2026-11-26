@@ -1,5 +1,6 @@
 <?php
-include __DIR__ . '/pages.php';
+require_once __DIR__ . '/pages.php';
+require_once __DIR__ . '/icons.php';
 $current = basename($_SERVER['PHP_SELF']);
 $page = $PAGES[$current] ?? null;
 $fullTitle = !empty($page['title']) ? $page['title'] . ' · Random Tools' : 'Random Tools';
@@ -9,7 +10,7 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#09090b">
+    <meta name="theme-color" content="#101923">
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <title><?= htmlspecialchars($fullTitle) ?></title>
@@ -20,7 +21,7 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
     <meta property="og:description" content="<?= htmlspecialchars($metaDesc) ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=DM+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/assets/app.css?v=<?= @filemtime(__DIR__ . '/../assets/app.css') ?: 1 ?>">
     <?= $extraHead ?? '' ?>
     <script>
@@ -138,7 +139,7 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
                     input.type = 'text';
                     input.value = opts.defaultValue || '';
                     input.setAttribute('aria-label', opts.message);
-                    input.className = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-red-600';
+                    input.className = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600';
                     form.appendChild(input);
                 }
                 const row = document.createElement('div');
@@ -150,7 +151,7 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
                 const ok = document.createElement('button');
                 ok.type = 'submit';
                 ok.textContent = opts.confirmLabel || 'OK';
-                ok.className = (opts.danger ? 'bg-red-800 hover:bg-red-700' : 'bg-red-700 hover:bg-red-600')
+                ok.className = (opts.danger ? 'bg-red-800 hover:bg-red-700' : 'bg-copper-700 hover:bg-copper-600')
                     + ' px-3 py-1.5 rounded-lg text-sm text-white font-semibold transition-colors';
                 row.append(cancel, ok);
                 form.appendChild(row);
@@ -185,39 +186,36 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
 </head>
 <body class="text-zinc-100 min-h-screen font-sans antialiased">
 
-<nav class="border-b border-zinc-800 sticky top-0 z-50 bg-zinc-950" aria-label="Main">
-    <div id="navScroller" class="max-w-5xl mx-auto px-5 flex items-center h-[52px] gap-0 overflow-x-auto" style="-webkit-overflow-scrolling: touch; scrollbar-width: none;">
-        <a href="/index.php" class="select-none mr-6 shrink-0">
-            <span class="font-extrabold text-lg tracking-tight text-zinc-100">Random Tools</span>
-        </a>
+<a href="#workspace" class="skip-link">Skip to content</a>
+<header class="rail">
+    <a class="brand" href="/index.php"><span class="brand-mark" aria-hidden="true"></span>Random Tools</a>
+    <button type="button" class="menu-toggle" aria-controls="tool-nav" aria-expanded="false">Tools <span aria-hidden="true">&#9776;</span></button>
+    <nav id="tool-nav" aria-label="Main">
         <?php foreach ($PAGES as $file => $navPage): ?>
-            <?php $active = $current === $file; ?>
-            <a href="/<?= $file ?>"<?= $active ? ' aria-current="page"' : '' ?>
-               class="relative px-1 mr-4 text-sm font-medium transition-colors py-1 shrink-0
-                      <?= $active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300' ?>">
-                <?= $navPage['nav'] ?>
-                <?php if ($active): ?>
-                    <span class="absolute bottom-0 left-0 right-0 h-px bg-red-600 rounded-full"></span>
-                <?php endif; ?>
+            <a href="/<?= $file ?>"<?= $current === $file ? ' aria-current="page"' : '' ?>>
+                <?= toolIcon($file) ?>
+                <?= htmlspecialchars($navPage['nav'] ?? $navPage['title']) ?>
             </a>
         <?php endforeach; ?>
-    </div>
-    <div id="navFade" class="pointer-events-none absolute right-0 top-0 h-full w-10 bg-gradient-to-l from-zinc-950 to-transparent hidden" aria-hidden="true"></div>
-</nav>
+    </nav>
+</header>
 <script>
-    (function () {
-        const sc = document.getElementById('navScroller'), fade = document.getElementById('navFade');
-        const upd = () => fade.classList.toggle('hidden', sc.scrollLeft + sc.clientWidth >= sc.scrollWidth - 4);
-        sc.addEventListener('scroll', upd, { passive: true });
-        window.addEventListener('resize', upd);
-        const act = sc.querySelector('[aria-current]');
-        if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
-        upd();
-    })();
+    const menuToggle = document.querySelector('.menu-toggle');
+    menuToggle.addEventListener('click', () => {
+        menuToggle.setAttribute('aria-expanded', menuToggle.getAttribute('aria-expanded') === 'false');
+    });
+    document.querySelector('.rail').addEventListener('keydown', e => {
+        if (e.key === 'Escape' && menuToggle.getAttribute('aria-expanded') === 'true') {
+            menuToggle.setAttribute('aria-expanded', 'false');
+            menuToggle.focus();
+        }
+    });
 </script>
-
-<main class="max-w-5xl mx-auto px-5 py-8">
+<div class="work-area">
+<main id="workspace" tabindex="-1">
 <?php if (!empty($page['title'])): ?>
-    <h1 class="text-2xl font-bold text-zinc-100 mb-1 tracking-tight"><?= htmlspecialchars($page['title']) ?></h1>
-    <p class="text-zinc-500 mb-7 text-sm"><?= htmlspecialchars($page['subtitle'] ?? '') ?></p>
+    <header class="tool-heading">
+        <div class="heading-icon"><?= toolIcon($current) ?></div>
+        <div><h1><?= htmlspecialchars($page['title']) ?></h1><p><?= htmlspecialchars($page['subtitle'] ?? '') ?></p></div>
+    </header>
 <?php endif; ?>

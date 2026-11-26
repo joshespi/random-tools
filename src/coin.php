@@ -17,7 +17,7 @@ include 'includes/header.php';
             </div>
 
             <button id="flipBtn" onclick="doFlip()"
-                    class="w-full py-4 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
                 Flip
             </button>
             <div id="flipResultLabel" class="text-xs text-zinc-500 font-mono h-4" aria-live="polite"></div>
@@ -38,7 +38,7 @@ include 'includes/header.php';
                     <div class="text-xs text-zinc-500 mt-1">Tails</div>
                 </div>
                 <div>
-                    <div id="streakCount" class="text-2xl font-extrabold font-mono text-red-500">0</div>
+                    <div id="streakCount" class="text-2xl font-extrabold font-mono text-copper-500">0</div>
                     <div id="streakLabel" class="text-xs text-zinc-500 mt-1">Streak</div>
                 </div>
             </div>
@@ -75,8 +75,8 @@ include 'includes/header.php';
         border: 3px solid rgba(255,255,255,0.08);
         box-shadow: 0 6px 18px rgba(0,0,0,.5), inset 0 0 0 2px rgba(255,255,255,.04);
     }
-    .coin-front { background: radial-gradient(circle at 35% 30%, #52525b, #18181b 70%); color: #f4f4f5; }
-    .coin-back  { background: radial-gradient(circle at 35% 30%, #b91c1c, #3f0d0d 70%); color: #fecaca; transform: rotateY(180deg); }
+    .coin-front { background: radial-gradient(circle at 35% 30%, #687e90, #253747 70%); color: #f4f4f5; }
+    .coin-back  { background: radial-gradient(circle at 35% 30%, #c07645, #65371e 70%); color: #ffe1c1; transform: rotateY(180deg); }
 
     .coin-toss.tossing { animation: coinArc 1.05s cubic-bezier(.33,.66,.66,1) 1; }
     @media (prefers-reduced-motion: reduce) { .coin-toss.tossing { animation: none; } }
@@ -169,8 +169,8 @@ function renderFlipHistory() {
         const isLatest = idx === 0;
         const isHeads = h.face === 'H';
         return `<span class="w-7 h-7 flex items-center justify-center rounded-full text-xs font-mono font-bold
-                     ${isHeads ? 'bg-zinc-800 text-zinc-200 border border-zinc-700' : 'bg-red-950/60 text-red-300 border border-red-900'}
-                     ${isLatest ? 'ring-1 ring-red-600' : ''}">${h.face}</span>`;
+                     ${isHeads ? 'bg-zinc-800 text-zinc-200 border border-zinc-700' : 'bg-copper-950/60 text-copper-300 border border-copper-900'}
+                     ${isLatest ? 'ring-1 ring-copper-600' : ''}">${h.face}</span>`;
     }, '<span class="text-zinc-500 text-sm">No flips yet</span>');
 }
 

@@ -11,7 +11,7 @@ $presets = [
 $encodings = ['base64' => 'Base64', 'base64url' => 'Base64 URL-safe', 'hex' => 'Hex', 'uuid' => 'UUID v4'];
 $first = $presets['laravel'];
 
-$field = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-red-600';
+$field = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600';
 include 'includes/header.php';
 ?>
 
@@ -57,7 +57,7 @@ include 'includes/header.php';
         </div>
 
         <button type="button" id="rerollBtn"
-                class="w-full py-3.5 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3.5 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
             Generate
         </button>
     </form>
@@ -119,7 +119,7 @@ function copyText(btn, text) {
         }, 1500);
     };
     copyToClipboard(text)
-        .then(() => flash('copied', ['text-red-500', 'border-red-900']))
+        .then(() => flash('copied', ['text-copper-500', 'border-copper-900']))
         .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 

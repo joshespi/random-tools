@@ -15,8 +15,8 @@ include 'includes/header.php';
                 <div class="flex flex-wrap gap-2">
                     <?php foreach ([4, 6, 8, 10, 12, 20, 100] as $sides): ?>
                         <button type="button" data-sides="<?= $sides ?>"
-                                class="die-btn flex-1 min-w-[52px] py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-red-700 hover:text-red-400 transition-colors"
-                                style="background:#1c1c1e;">
+                                class="die-btn flex-1 min-w-[52px] py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-copper-700 hover:text-copper-400 transition-colors"
+                                style="background:#223241;">
                             d<?= $sides ?>
                         </button>
                     <?php endforeach; ?>
@@ -27,7 +27,7 @@ include 'includes/header.php';
             <div>
                 <div class="flex justify-between mb-2">
                     <label for="countSlider" class="text-sm text-zinc-400">Number of dice</label>
-                    <span id="countLabel" class="text-sm font-mono text-red-500">1</span>
+                    <span id="countLabel" class="text-sm font-mono text-copper-500">1</span>
                 </div>
                 <input id="countSlider" type="range" min="1" max="10" value="1" class="w-full">
             </div>
@@ -39,7 +39,7 @@ include 'includes/header.php';
                     <button type="button" id="modDec" aria-label="Decrease modifier"
                             class="w-9 h-9 flex items-center justify-center bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-300 text-lg font-bold transition-colors">&minus;</button>
                     <input id="modInput" aria-label="Modifier" type="number" value="0"
-                           class="w-16 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center font-mono focus:outline-none focus:ring-1 focus:ring-red-600">
+                           class="w-16 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center font-mono focus:outline-none focus:ring-1 focus:ring-copper-600">
                     <button type="button" id="modInc" aria-label="Increase modifier"
                             class="w-9 h-9 flex items-center justify-center bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-300 text-lg font-bold transition-colors">+</button>
                 </div>
@@ -65,7 +65,7 @@ include 'includes/header.php';
             </div>
 
             <button id="rollBtn" onclick="doRoll()"
-                    class="w-full py-4 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
                 Roll
             </button>
 
@@ -88,8 +88,8 @@ include 'includes/header.php';
     .die-tile {
         width: 64px; height: 64px;
         border-radius: 1rem;
-        border: 2px solid #3f3f46;
-        background: linear-gradient(145deg, #27272a, #17171a);
+        border: 2px solid #4a6072;
+        background: linear-gradient(145deg, #374d60, #1a2937);
         box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 3px 8px rgba(0,0,0,.35);
         display: flex; align-items: center; justify-content: center;
         flex-shrink: 0;
@@ -99,11 +99,11 @@ include 'includes/header.php';
         animation-timing-function: ease-in-out;
         animation-iteration-count: infinite;
         animation-direction: alternate;
-        border-color: #52525b;
+        border-color: #687e90;
     }
     .die-tile.settled {
         animation: dieSettle 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-        border-color: #b91c1c;
+        border-color: #c07645;
         transition: border-color 0.5s ease-out;
     }
     @keyframes dieShake {
@@ -182,7 +182,7 @@ function setSides(sides) {
     setActiveButton(
         dieButtons,
         btn => Number(btn.dataset.sides) === sides,
-        ['border-red-700', 'text-red-400'],
+        ['border-copper-700', 'text-copper-400'],
         ['border-zinc-700', 'text-zinc-300']
     );
     saveState();

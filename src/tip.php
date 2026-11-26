@@ -15,7 +15,7 @@ include 'includes/header.php';
                 <div class="relative">
                     <span class="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 text-sm font-mono">$</span>
                     <input id="bill" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"
-                           class="w-full bg-zinc-800 border border-zinc-700 rounded-lg pl-7 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-red-600">
+                           class="w-full bg-zinc-800 border border-zinc-700 rounded-lg pl-7 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600">
                 </div>
             </div>
 
@@ -25,8 +25,8 @@ include 'includes/header.php';
                 <div class="flex gap-2 mb-3">
                     <?php foreach ([15, 18, 20, 25] as $pct): ?>
                         <button type="button" data-pct="<?= $pct ?>"
-                                class="tip-btn flex-1 py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-red-700 hover:text-red-400 transition-colors"
-                                style="background:#1c1c1e;">
+                                class="tip-btn flex-1 py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-copper-700 hover:text-copper-400 transition-colors"
+                                style="background:#223241;">
                             <?= $pct ?>%
                         </button>
                     <?php endforeach; ?>
@@ -35,7 +35,7 @@ include 'includes/header.php';
                     <input id="tipSlider" aria-label="Tip percent slider" type="range" min="0" max="50" value="20" class="flex-1">
                     <span class="w-16 text-right">
                         <input id="tipInput" aria-label="Tip percent" type="number" inputmode="numeric" min="0" max="50" value="20"
-                               class="w-16 bg-zinc-800 border border-zinc-700 rounded px-1 py-0.5 text-sm text-red-500 font-mono text-center focus:outline-none focus:ring-1 focus:ring-red-600">
+                               class="w-16 bg-zinc-800 border border-zinc-700 rounded px-1 py-0.5 text-sm text-copper-500 font-mono text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
                     </span>
                     <span class="text-sm text-zinc-500 font-mono">%</span>
                 </div>
@@ -45,7 +45,7 @@ include 'includes/header.php';
             <div>
                 <div class="flex justify-between mb-2">
                     <label for="splitSlider" class="text-sm text-zinc-400">Split</label>
-                    <span id="splitLabel" class="text-sm font-mono text-red-500">1</span>
+                    <span id="splitLabel" class="text-sm font-mono text-copper-500">1</span>
                 </div>
                 <input id="splitSlider" type="range" min="1" max="20" value="1" aria-valuetext="1 person"
                        class="w-full">
@@ -112,7 +112,7 @@ const perPersonBreakEl = document.getElementById('perPersonBreak');
 const tipButtons       = document.querySelectorAll('.tip-btn');
 const roundButtons     = document.querySelectorAll('.round-btn');
 
-const TIP_ACTIVE_CLASSES   = ['border-red-700', 'text-red-400'];
+const TIP_ACTIVE_CLASSES   = ['border-copper-700', 'text-copper-400'];
 const TIP_INACTIVE_CLASSES = ['border-zinc-700', 'text-zinc-300'];
 
 function fmt(n) {

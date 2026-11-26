@@ -33,7 +33,7 @@ include 'includes/header.php';
             <div>
                 <div class="flex justify-between mb-2">
                     <label for="wordCount" class="text-sm text-zinc-400">Word count</label>
-                    <span id="wcLabel" class="text-sm font-mono text-red-500"><?= $wordCount ?></span>
+                    <span id="wcLabel" class="text-sm font-mono text-copper-500"><?= $wordCount ?></span>
                 </div>
                 <input type="range" id="wordCount" name="word_count" min="2" max="10" value="<?= $wordCount ?>"
                        oninput="document.getElementById('wcLabel').textContent = this.value"
@@ -43,7 +43,7 @@ include 'includes/header.php';
             <div>
                 <label for="delimSelect" class="block text-sm text-zinc-400 mb-2">Delimiter</label>
                 <select name="delimiter" id="delimSelect" onchange="toggleCustom(this.value)"
-                        class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-red-600">
+                        class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
                     <?php foreach ($delimOptions as $val => $label): ?>
                         <option value="<?= htmlspecialchars($val) ?>" <?= $delimiter === $val ? 'selected' : '' ?>>
                             <?= htmlspecialchars($label) ?>
@@ -53,7 +53,7 @@ include 'includes/header.php';
                 <input type="text" name="custom_delim" id="customDelimInput"
                        value="<?= htmlspecialchars($customDelim) ?>"
                        placeholder="e.g.  ::  or  ~" aria-label="Custom delimiter"
-                       class="mt-2 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-red-600 <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
+                       class="mt-2 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600 <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
             </div>
 
             <div>
@@ -62,7 +62,7 @@ include 'includes/header.php';
                     <?php foreach (['random' => 'Random caps', 'lower' => 'all lowercase', 'upper' => 'ALL UPPERCASE', 'title' => 'Title Case', 'camel' => 'camelCase'] as $val => $label): ?>
                         <label class="flex items-center gap-2 cursor-pointer">
                             <input type="radio" name="case_mode" value="<?= $val ?>" <?= $caseMode === $val ? 'checked' : '' ?>
-                                   class="accent-red-600">
+                                   class="accent-copper-600">
                             <span class="text-sm text-zinc-300 font-mono"><?= htmlspecialchars($label) ?></span>
                         </label>
                     <?php endforeach; ?>
@@ -73,11 +73,11 @@ include 'includes/header.php';
                 <label class="block text-sm text-zinc-400 mb-2">Append</label>
                 <div class="space-y-2">
                     <label class="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" name="append_num" <?= $appendNum ? 'checked' : '' ?> class="accent-red-600">
+                        <input type="checkbox" name="append_num" <?= $appendNum ? 'checked' : '' ?> class="accent-copper-600">
                         <span class="text-sm text-zinc-300">Random 2-digit number</span>
                     </label>
                     <label class="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" name="append_sym" <?= $appendSym ? 'checked' : '' ?> class="accent-red-600">
+                        <input type="checkbox" name="append_sym" <?= $appendSym ? 'checked' : '' ?> class="accent-copper-600">
                         <span class="text-sm text-zinc-300">Random symbol  ( ! @ # $ … )</span>
                     </label>
                 </div>
@@ -86,12 +86,12 @@ include 'includes/header.php';
             <div>
                 <label for="quantity" class="block text-sm text-zinc-400 mb-2">How many</label>
                 <input type="number" id="quantity" name="quantity" min="1" max="20" value="<?= $quantity ?>"
-                       class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-red-600">
+                       class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
             </div>
         </div>
 
         <button type="button" id="rerollBtn"
-                class="w-full py-3.5 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3.5 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
             Re-roll
         </button>
     </form>
@@ -233,7 +233,7 @@ function copyText(btn, text) {
         }, 1500);
     };
     copyToClipboard(text)
-        .then(() => flash('copied', ['text-red-500', 'border-red-900']))
+        .then(() => flash('copied', ['text-copper-500', 'border-copper-900']))
         .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 

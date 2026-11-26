@@ -12,7 +12,7 @@ include 'includes/header.php';
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Set</span>
                 <select id="setSelect" aria-label="Set"
-                        class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-red-600">
+                        class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
                 </select>
                 <button onclick="promptNewSet()"
                         class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
@@ -46,11 +46,11 @@ include 'includes/header.php';
             <!-- Add row -->
             <div class="flex items-center gap-2 px-4 py-3 border-t border-zinc-800">
                 <input id="newName" type="text" placeholder="Add an option..." aria-label="New option name"
-                       class="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-red-600">
+                       class="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600">
                 <input id="newWeight" type="number" min="1" value="1" aria-label="New option weight"
-                       class="w-20 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center focus:outline-none focus:ring-1 focus:ring-red-600">
+                       class="w-20 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
                 <button onclick="addOption()" aria-label="Add option"
-                        class="w-8 h-8 flex items-center justify-center bg-red-700 hover:bg-red-600 rounded-lg text-white text-xl font-bold leading-none transition-colors">
+                        class="w-8 h-8 flex items-center justify-center bg-copper-700 hover:bg-copper-600 rounded-lg text-white text-xl font-bold leading-none transition-colors">
                     +
                 </button>
             </div>
@@ -78,7 +78,7 @@ include 'includes/header.php';
 
         <div class="rounded-xl p-5 border border-zinc-800 text-center space-y-5 bg-zinc-925">
             <button id="pickBtn" onclick="doPick()"
-                    class="w-full py-4 bg-red-700 hover:bg-red-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
                 Pick
             </button>
             <div id="result" class="min-h-[72px] flex items-center justify-center">
@@ -87,7 +87,7 @@ include 'includes/header.php';
             <div id="weightNote" class="text-xs text-zinc-500 hidden"></div>
             <div id="pickStatus" class="sr-only" aria-live="polite"></div>
             <label class="flex items-center justify-center gap-2 text-xs text-zinc-500 cursor-pointer">
-                <input type="checkbox" id="avoidLast" class="accent-red-600">
+                <input type="checkbox" id="avoidLast" class="accent-copper-600">
                 Don't repeat the last pick
             </label>
         </div>
@@ -205,15 +205,15 @@ function renderOptions() {
                 <input type="text" aria-label="Option name"
                        value="${escHtml(opt.name)}"
                        onchange="updateOption(${i}, 'name', this.value)"
-                       class="flex-1 bg-transparent border border-transparent hover:border-zinc-700 focus:border-red-700 rounded px-2 py-1 text-sm text-zinc-200 focus:outline-none focus:bg-zinc-800">
+                       class="flex-1 bg-transparent border border-transparent hover:border-zinc-700 focus:border-copper-700 rounded px-2 py-1 text-sm text-zinc-200 focus:outline-none focus:bg-zinc-800">
                 <input type="number" min="1" aria-label="Weight"
                        value="${Number(opt.weight)}"
                        onchange="updateOption(${i}, 'weight', this.value)"
-                       class="w-16 bg-zinc-800 border border-zinc-700 rounded px-2 py-1 text-sm text-zinc-200 text-center focus:outline-none focus:ring-1 focus:ring-red-600">
-                <span class="w-10 text-right text-xs font-mono ${eff === 0 ? 'text-red-800' : 'text-zinc-500'}">${eff === 0 ? 'skip' : pct + '%'}</span>
+                       class="w-16 bg-zinc-800 border border-zinc-700 rounded px-2 py-1 text-sm text-zinc-200 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
+                <span class="w-10 text-right text-xs font-mono ${eff === 0 ? 'text-zinc-600' : 'text-zinc-500'}">${eff === 0 ? 'skip' : pct + '%'}</span>
                 <button onclick="toggleDays(${i})"
                         title="Day-of-week bonuses" aria-label="Day-of-week bonuses" aria-expanded="${expanded}"
-                        class="w-7 h-7 flex items-center justify-center rounded transition-colors ${hasModifiers || expanded ? 'text-red-500' : 'text-zinc-500 hover:text-zinc-400'}">
+                        class="w-7 h-7 flex items-center justify-center rounded transition-colors ${hasModifiers || expanded ? 'text-copper-500' : 'text-zinc-500 hover:text-zinc-400'}">
                     ${CAL_ICON}
                 </button>
                 <button onclick="removeOption(${i})" aria-label="Remove option"
@@ -234,10 +234,10 @@ function renderDayEditor(days, i) {
         const val     = Number(days[di] || 0);
         const isToday = di === TODAY;
         return `<div class="flex flex-col items-center gap-1">
-            <span class="text-xs font-mono ${isToday ? 'text-red-500' : 'text-zinc-500'}">${d}</span>
+            <span class="text-xs font-mono ${isToday ? 'text-copper-500' : 'text-zinc-500'}">${d}</span>
             <input type="number" value="${val}" aria-label="${d} bonus"
                    onchange="updateDayWeight(${i}, ${di}, this.value)"
-                   class="w-10 bg-zinc-900 border ${isToday ? 'border-red-900' : 'border-zinc-800'} rounded px-1 py-0.5 text-xs text-zinc-300 text-center focus:outline-none focus:ring-1 focus:ring-red-600">
+                   class="w-10 bg-zinc-900 border ${isToday ? 'border-copper-900' : 'border-zinc-800'} rounded px-1 py-0.5 text-xs text-zinc-300 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
         </div>`;
     }).join('');
 }
@@ -435,8 +435,8 @@ function doPick() {
             <div id="pickerReel" style="transform: translateY(0); will-change: transform;">
                 ${itemsHtml}
             </div>
-            <div class="pointer-events-none absolute inset-x-0 top-0 h-3" style="background:linear-gradient(to bottom,#111113,transparent);"></div>
-            <div class="pointer-events-none absolute inset-x-0 bottom-0 h-3" style="background:linear-gradient(to top,#111113,transparent);"></div>
+            <div class="pointer-events-none absolute inset-x-0 top-0 h-3" style="background:linear-gradient(to bottom,var(--panel),transparent);"></div>
+            <div class="pointer-events-none absolute inset-x-0 bottom-0 h-3" style="background:linear-gradient(to top,var(--panel),transparent);"></div>
         </div>`;
 
     requestAnimationFrame(() => {

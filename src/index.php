@@ -1,22 +1,24 @@
-<?php
-include 'includes/header.php';
-?>
+<?php include 'includes/header.php'; ?>
 
-<div class="pt-10 pb-12">
-    <h1 class="text-4xl font-extrabold text-zinc-100 tracking-tight mb-2">Random Tools</h1>
-    <p class="text-zinc-500 text-base max-w-lg">A small collection of everyday tools — pickers, dice, passphrases and more. Everything runs in your browser.</p>
-</div>
+<header class="directory-hero">
+    <div><h1>Random Tools<span aria-hidden="true">.</span></h1>
+        <p>A collection of everyday tools for chance, calculations, and creation. Everything runs in your browser.</p>
+    </div>
+    <div class="dice-art" aria-hidden="true"><i></i><i></i></div>
+</header>
 
-<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-
-    <?php foreach ($PAGES as $file => $page): ?>
-        <?php if ($file === 'index.php') continue; ?>
-        <a href="/<?= $file ?>" class="group block rounded-xl p-5 border border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900/50 transition-all bg-zinc-925">
-            <h2 class="text-base font-semibold text-zinc-100 mb-1 group-hover:text-red-400 transition-colors"><?= $page['title'] ?></h2>
-            <p class="text-zinc-500 text-sm leading-relaxed"><?= $page['description'] ?></p>
-        </a>
-    <?php endforeach; ?>
-
-</div>
+<section aria-labelledby="directory-title">
+    <h2 id="directory-title" class="section-label">Tool directory</h2>
+    <div class="directory-grid">
+        <?php foreach ($PAGES as $file => $tool): ?>
+            <?php if ($file === 'index.php') continue; ?>
+            <a class="tool-card" href="/<?= $file ?>">
+                <div class="card-top"><span class="card-icon"><?= toolIcon($file) ?></span><span class="card-arrow" aria-hidden="true">&#8599;</span></div>
+                <h3><?= htmlspecialchars($tool['title']) ?></h3>
+                <p><?= htmlspecialchars($tool['description']) ?></p>
+            </a>
+        <?php endforeach; ?>
+    </div>
+</section>
 
 <?php include 'includes/footer.php'; ?>
