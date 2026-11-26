@@ -5,6 +5,9 @@ $current = basename($_SERVER['PHP_SELF']);
 $page = $PAGES[$current] ?? null;
 $fullTitle = !empty($page['title']) ? $page['title'] . ' · Random Tools' : 'Random Tools';
 $metaDesc = $page['description'] ?? 'A small collection of everyday tools: pickers, dice, passphrases and more. Everything runs in your browser.';
+// Deployed commit hash, written by scripts/deploy.sh. Locally, fall back to the CSS build time so edits still bust caches.
+$appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
+    ?: 'dev-' . (@filemtime(__DIR__ . '/../assets/app.css') ?: 0);
 ?><!DOCTYPE html>
 <html lang="en">
 <head>
@@ -22,11 +25,11 @@ $metaDesc = $page['description'] ?? 'A small collection of everyday tools: picke
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=DM+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/assets/app.css?v=<?= @filemtime(__DIR__ . '/../assets/app.css') ?: 1 ?>">
+    <link rel="stylesheet" href="/assets/app.css?v=<?= htmlspecialchars($appVersion) ?>">
     <?= $extraHead ?? '' ?>
     <script>
         if ('serviceWorker' in navigator) {
-            window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+            window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js?v=<?= rawurlencode($appVersion) ?>').catch(() => {}));
         }
 
         function escHtml(str) {

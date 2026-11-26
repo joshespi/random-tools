@@ -1,5 +1,6 @@
 // Network-first for pages (so PHP edits show), cache-first for static assets.
-const CACHE = 'random-tools-v2';
+// Registered as /sw.js?v=<deploy hash>: a new hash is a new worker, which gets a fresh cache and drops the old one.
+const CACHE = 'random-tools-' + (new URL(location.href).searchParams.get('v') || 'dev');
 // Only the shell; tool pages are cached as they're visited (network-first below).
 const PRECACHE = ['/', '/manifest.json', '/favicon.svg'];
 

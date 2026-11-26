@@ -20,6 +20,18 @@ docker compose up -d
 
 Open [http://localhost:8083](http://localhost:8083). `src/` is volume-mounted — PHP edits reflect immediately.
 
+## Deploy
+
+On the server, from the repo:
+
+```bash
+scripts/deploy.sh            # git pull, stamp version, docker compose up -d
+scripts/deploy.sh --no-pull  # deploy what's checked out
+scripts/deploy.sh --rebuild  # force an image rebuild
+```
+
+The script writes the short commit hash to `src/VERSION` (gitignored). That hash is the app version: it's shown in the footer, busts the CSS cache, and is passed to the service worker (`/sw.js?v=<hash>`), so every deploy installs a fresh worker and cache. Without the file (local dev) the version is `dev-<app.css mtime>`.
+
 ## Styles
 
 Tailwind is compiled to `src/assets/app.css`, which is committed so Docker needs no Node. After changing classes in any PHP file:
