@@ -8,49 +8,49 @@ include 'includes/header.php';
     <div class="lg:col-span-3 space-y-3">
 
         <!-- Set selector -->
-        <div class="rounded-xl p-4 border border-zinc-800 bg-zinc-925">
+        <div class="panel p-4">
             <div class="flex flex-wrap items-center gap-2">
-                <span class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Set</span>
+                <span class="eyebrow">Set</span>
                 <select id="setSelect" aria-label="Set"
-                        class="flex-1 min-w-0 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
+                        class="flex-1 min-w-0 field rounded-lg px-3 py-1.5 text-sm text-ink">
                 </select>
                 <button onclick="promptNewSet()"
-                        class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
+                        class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
                     New
                 </button>
                 <button onclick="renameCurrentSet()"
-                        class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
+                        class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
                     Rename
                 </button>
                 <button onclick="deleteCurrentSet()"
-                        class="px-3 py-1.5 bg-transparent hover:bg-red-950/40 border border-zinc-800 hover:border-red-900 rounded-lg text-sm text-red-700 hover:text-red-500 transition-colors">
+                        class="px-3 py-1.5 btn-danger text-sm">
                     Delete
                 </button>
                 <button onclick="resetToDefaults()"
-                        class="px-3 py-1.5 bg-transparent border border-zinc-800 rounded-lg text-xs text-zinc-500 hover:text-zinc-400 transition-colors">
+                        class="px-3 py-1.5 btn-ghost">
                     Defaults
                 </button>
             </div>
         </div>
 
         <!-- Options list -->
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="flex items-center gap-2 px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="flex items-center gap-2 panel-head">
                 <span class="flex-1">Option</span>
                 <span class="w-20 text-center">Weight</span>
                 <span class="w-12 text-right">Chance</span>
                 <span class="w-8"></span>
                 <span class="w-8"></span>
             </div>
-            <div id="optionList" class="divide-y divide-zinc-800/60"></div>
+            <div id="optionList" class="divide-y divide-edge/60"></div>
             <!-- Add row -->
-            <div class="flex items-center gap-2 px-4 py-3 border-t border-zinc-800">
+            <div class="flex items-center gap-2 px-4 py-3 border-t border-edge">
                 <input id="newName" type="text" placeholder="Add an option..." aria-label="New option name"
-                       class="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600">
+                       class="flex-1 field rounded-lg px-3 py-1.5 text-sm text-ink placeholder-subtle">
                 <input id="newWeight" type="number" min="1" value="1" aria-label="New option weight"
-                       class="w-20 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
+                       class="w-20 field rounded-lg px-2 py-1.5 text-sm text-ink text-center">
                 <button onclick="addOption()" aria-label="Add option"
-                        class="w-8 h-8 flex items-center justify-center bg-copper-700 hover:bg-copper-600 rounded-lg text-white text-xl font-bold leading-none transition-colors">
+                        class="w-8 h-8 flex items-center justify-center bg-accent-solid hover:bg-accent-strong rounded-lg text-white text-xl font-bold leading-none transition-colors">
                     +
                 </button>
             </div>
@@ -59,15 +59,15 @@ include 'includes/header.php';
         <!-- Import / Export -->
         <div class="flex flex-wrap gap-2">
             <button onclick="exportSet()"
-                    class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-400 transition-colors">
+                    class="px-3 py-1.5 btn-secondary text-xs text-muted transition-colors">
                 Export JSON
             </button>
-            <label class="cursor-pointer px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-400 transition-colors">
+            <label class="cursor-pointer px-3 py-1.5 btn-secondary text-xs text-muted transition-colors">
                 Import JSON
                 <input type="file" accept=".json,application/json" class="hidden" onchange="importSet(event)">
             </label>
             <button onclick="clearHistory()"
-                    class="px-3 py-1.5 bg-transparent border border-zinc-800 rounded-lg text-xs text-zinc-500 hover:text-zinc-400 transition-colors">
+                    class="px-3 py-1.5 btn-ghost">
                 Clear history
             </button>
         </div>
@@ -76,28 +76,28 @@ include 'includes/header.php';
     <!-- Right: pick + result -->
     <div class="lg:col-span-2 space-y-3">
 
-        <div class="rounded-xl p-5 border border-zinc-800 text-center space-y-5 bg-zinc-925">
+        <div class="panel p-5 text-center space-y-5">
             <button id="pickBtn" onclick="doPick()"
-                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 btn-cta text-xl">
                 Pick
             </button>
             <div id="result" class="min-h-[72px] flex items-center justify-center">
-                <span class="text-zinc-500 text-sm">Press Pick to choose</span>
+                <span class="text-subtle text-sm">Press Pick to choose</span>
             </div>
-            <div id="weightNote" class="text-xs text-zinc-500 hidden"></div>
+            <div id="weightNote" class="text-xs text-subtle hidden"></div>
             <div id="pickStatus" class="sr-only" aria-live="polite"></div>
-            <label class="flex items-center justify-center gap-2 text-xs text-zinc-500 cursor-pointer">
-                <input type="checkbox" id="avoidLast" class="accent-copper-600">
+            <label class="flex items-center justify-center gap-2 text-xs text-subtle cursor-pointer">
+                <input type="checkbox" id="avoidLast" class="accent-accent-strong">
                 Don't repeat the last pick
             </label>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="panel-head">
                 Recent picks
             </div>
-            <div id="historyList" class="divide-y divide-zinc-800/60 max-h-64 overflow-y-auto">
-                <div class="px-4 py-3 text-zinc-500 text-sm">No picks yet</div>
+            <div id="historyList" class="divide-y divide-edge/60 max-h-64 overflow-y-auto">
+                <div class="px-4 py-3 text-subtle text-sm">No picks yet</div>
             </div>
         </div>
     </div>
@@ -186,7 +186,7 @@ function renderOptions() {
     const options = state.sets[state.current] || [];
 
     if (options.length === 0) {
-        list.innerHTML = '<div class="px-4 py-4 text-zinc-500 text-sm">No options yet — add one below.</div>';
+        list.innerHTML = '<div class="px-4 py-4 text-subtle text-sm">No options yet — add one below.</div>';
         return;
     }
 
@@ -201,29 +201,29 @@ function renderOptions() {
         const expanded = expandedRows.has(opt);
 
         return `<div>
-            <div class="flex items-center gap-2 px-4 py-2.5 hover:bg-zinc-800/30 transition-colors">
+            <div class="flex items-center gap-2 px-4 py-2.5 hover:bg-raised/30 transition-colors">
                 <input type="text" aria-label="Option name"
                        value="${escHtml(opt.name)}"
                        onchange="updateOption(${i}, 'name', this.value)"
-                       class="flex-1 bg-transparent border border-transparent hover:border-zinc-700 focus:border-copper-700 rounded px-2 py-1 text-sm text-zinc-200 focus:outline-none focus:bg-zinc-800">
+                       class="flex-1 bg-transparent border border-transparent hover:border-edge-strong focus:border-accent-solid rounded px-2 py-1 text-sm text-ink-soft focus:outline-none focus:bg-raised">
                 <input type="number" min="1" aria-label="Weight"
                        value="${Number(opt.weight)}"
                        onchange="updateOption(${i}, 'weight', this.value)"
-                       class="w-16 bg-zinc-800 border border-zinc-700 rounded px-2 py-1 text-sm text-zinc-200 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
-                <span class="w-10 text-right text-xs font-mono ${eff === 0 ? 'text-zinc-600' : 'text-zinc-500'}">${eff === 0 ? 'skip' : pct + '%'}</span>
+                       class="w-16 field rounded px-2 py-1 text-sm text-ink-soft text-center">
+                <span class="w-10 text-right text-xs font-mono ${eff === 0 ? 'text-faint' : 'text-subtle'}">${eff === 0 ? 'skip' : pct + '%'}</span>
                 <button onclick="toggleDays(${i})"
                         title="Day-of-week bonuses" aria-label="Day-of-week bonuses" aria-expanded="${expanded}"
-                        class="w-7 h-7 flex items-center justify-center rounded transition-colors ${hasModifiers || expanded ? 'text-copper-500' : 'text-zinc-500 hover:text-zinc-400'}">
+                        class="w-7 h-7 flex items-center justify-center rounded transition-colors ${hasModifiers || expanded ? 'text-accent' : 'text-subtle hover:text-muted'}">
                     ${CAL_ICON}
                 </button>
                 <button onclick="removeOption(${i})" aria-label="Remove option"
-                        class="w-7 h-7 flex items-center justify-center text-zinc-500 hover:text-red-500 hover:bg-red-950/30 rounded transition-colors text-sm">
+                        class="w-7 h-7 flex items-center justify-center text-subtle hover:text-red-500 hover:bg-red-950/30 rounded transition-colors text-sm">
                     &#x2715;
                 </button>
             </div>
-            ${expanded ? `<div class="px-4 pb-3 pt-2 border-t border-zinc-800/50">
+            ${expanded ? `<div class="px-4 pb-3 pt-2 border-t border-edge/50">
                 <div class="flex justify-between gap-1">${renderDayEditor(days, i)}</div>
-                <p class="text-xs text-zinc-500 mt-2 font-mono">Bonus added to base weight each day. Negative reduces chance; effective 0 or less = skipped today.</p>
+                <p class="text-xs text-subtle mt-2 font-mono">Bonus added to base weight each day. Negative reduces chance; effective 0 or less = skipped today.</p>
             </div>` : ''}
         </div>`;
     }).join('');
@@ -234,10 +234,10 @@ function renderDayEditor(days, i) {
         const val     = Number(days[di] || 0);
         const isToday = di === TODAY;
         return `<div class="flex flex-col items-center gap-1">
-            <span class="text-xs font-mono ${isToday ? 'text-copper-500' : 'text-zinc-500'}">${d}</span>
+            <span class="text-xs font-mono ${isToday ? 'text-accent' : 'text-subtle'}">${d}</span>
             <input type="number" value="${val}" aria-label="${d} bonus"
                    onchange="updateDayWeight(${i}, ${di}, this.value)"
-                   class="w-10 bg-zinc-900 border ${isToday ? 'border-copper-900' : 'border-zinc-800'} rounded px-1 py-0.5 text-xs text-zinc-300 text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
+                   class="w-10 bg-sunken border ${isToday ? 'border-accent-deep' : 'border-edge'} rounded px-1 py-0.5 text-xs text-ink-dim text-center focus:outline-none focus:ring-1 focus:ring-accent-strong">
         </div>`;
     }).join('');
 }
@@ -254,11 +254,11 @@ function formatWhen(ts) {
 function renderHistory() {
     renderCappedList(document.getElementById('historyList'), state.history, 30, h => `
         <div class="flex items-center gap-2 px-4 py-2.5">
-            <span class="flex-1 text-sm text-zinc-300">${escHtml(h.pick)}</span>
-            <span class="text-xs text-zinc-500">${escHtml(h.set)}</span>
-            <span class="text-xs text-zinc-500 font-mono">${formatWhen(h.ts)}</span>
+            <span class="flex-1 text-sm text-ink-dim">${escHtml(h.pick)}</span>
+            <span class="text-xs text-subtle">${escHtml(h.set)}</span>
+            <span class="text-xs text-subtle font-mono">${formatWhen(h.ts)}</span>
         </div>
-    `, '<div class="px-4 py-3 text-zinc-500 text-sm">No picks yet</div>');
+    `, '<div class="px-4 py-3 text-subtle text-sm">No picks yet</div>');
 }
 
 function render() {
@@ -425,8 +425,8 @@ function doPick() {
     const itemsHtml = reel.map((n, i) => {
         const isWinner = i === reel.length - 1;
         const cls = isWinner
-            ? 'text-3xl font-extrabold text-zinc-100 tracking-tight'
-            : 'text-2xl font-semibold text-zinc-500';
+            ? 'text-3xl font-extrabold text-ink tracking-tight'
+            : 'text-2xl font-semibold text-subtle';
         return `<div style="height:${ITEM_H}px;" class="flex items-center justify-center ${cls}">${escHtml(n)}</div>`;
     }).join('');
 

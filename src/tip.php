@@ -5,28 +5,27 @@ include 'includes/header.php';
 <div class="grid grid-cols-1 lg:grid-cols-5 gap-5">
 
     <div class="lg:col-span-2 space-y-3">
-        <div class="rounded-xl p-5 border border-zinc-800 space-y-5 bg-zinc-925">
+        <div class="panel p-5 space-y-5">
 
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Options</div>
+            <div class="eyebrow">Options</div>
 
             <!-- Bill -->
             <div>
-                <label for="bill" class="block text-sm text-zinc-400 mb-2">Bill amount</label>
+                <label for="bill" class="block text-sm text-muted mb-2">Bill amount</label>
                 <div class="relative">
-                    <span class="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 text-sm font-mono">$</span>
+                    <span class="absolute left-3 top-1/2 -translate-y-1/2 text-subtle text-sm font-mono">$</span>
                     <input id="bill" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"
-                           class="w-full bg-zinc-800 border border-zinc-700 rounded-lg pl-7 pr-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600">
+                           class="w-full field rounded-lg pl-7 pr-3 py-2 text-sm text-ink placeholder-subtle">
                 </div>
             </div>
 
             <!-- Tip % quick buttons -->
             <div>
-                <label class="block text-sm text-zinc-400 mb-2">Tip percentage</label>
+                <label class="block text-sm text-muted mb-2">Tip percentage</label>
                 <div class="flex gap-2 mb-3">
                     <?php foreach ([15, 18, 20, 25] as $pct): ?>
                         <button type="button" data-pct="<?= $pct ?>"
-                                class="tip-btn flex-1 py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-copper-700 hover:text-copper-400 transition-colors"
-                                style="background:#223241;">
+                                class="tip-btn flex-1 py-1.5 rounded-lg border border-edge-strong bg-chip text-sm font-mono text-ink-dim hover:border-accent-solid hover:text-accent-bright transition-colors">
                             <?= $pct ?>%
                         </button>
                     <?php endforeach; ?>
@@ -35,17 +34,17 @@ include 'includes/header.php';
                     <input id="tipSlider" aria-label="Tip percent slider" type="range" min="0" max="50" value="20" class="flex-1">
                     <span class="w-16 text-right">
                         <input id="tipInput" aria-label="Tip percent" type="number" inputmode="numeric" min="0" max="50" value="20"
-                               class="w-16 bg-zinc-800 border border-zinc-700 rounded px-1 py-0.5 text-sm text-copper-500 font-mono text-center focus:outline-none focus:ring-1 focus:ring-copper-600">
+                               class="w-16 field rounded px-1 py-0.5 text-sm text-accent font-mono text-center">
                     </span>
-                    <span class="text-sm text-zinc-500 font-mono">%</span>
+                    <span class="text-sm text-subtle font-mono">%</span>
                 </div>
             </div>
 
             <!-- Split -->
             <div>
                 <div class="flex justify-between mb-2">
-                    <label for="splitSlider" class="text-sm text-zinc-400">Split</label>
-                    <span id="splitLabel" class="text-sm font-mono text-copper-500">1</span>
+                    <label for="splitSlider" class="text-sm text-muted">Split</label>
+                    <span id="splitLabel" class="text-sm font-mono text-accent">1</span>
                 </div>
                 <input id="splitSlider" type="range" min="1" max="20" value="1" aria-valuetext="1 person"
                        class="w-full">
@@ -58,26 +57,26 @@ include 'includes/header.php';
     <div class="lg:col-span-3 space-y-3">
 
         <!-- Per person callout -->
-        <div class="rounded-xl p-5 border border-zinc-800 text-center bg-zinc-925">
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest mb-3">Each person pays</div>
-            <div id="perPersonTotal" aria-live="polite" class="text-5xl font-extrabold text-zinc-100 tracking-tight mb-1">—</div>
-            <div id="perPersonBreak" class="text-xs text-zinc-500 font-mono mt-2"></div>
+        <div class="panel p-5 text-center">
+            <div class="eyebrow mb-3">Each person pays</div>
+            <div id="perPersonTotal" aria-live="polite" class="text-5xl font-extrabold text-ink tracking-tight mb-1">—</div>
+            <div id="perPersonBreak" class="text-xs text-subtle font-mono mt-2"></div>
         </div>
 
         <!-- Breakdown rows -->
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="divide-y divide-zinc-800/60">
+        <div class="panel overflow-hidden">
+            <div class="divide-y divide-edge/60">
                 <div class="flex items-center justify-between px-5 py-3">
-                    <span class="text-sm text-zinc-400">Bill</span>
-                    <span id="rBill" class="text-sm font-mono text-zinc-100">—</span>
+                    <span class="text-sm text-muted">Bill</span>
+                    <span id="rBill" class="text-sm font-mono text-ink">—</span>
                 </div>
                 <div class="flex items-center justify-between px-5 py-3">
-                    <span class="text-sm text-zinc-400" id="rTipLabel">Tip (20%)</span>
-                    <span id="rTip" class="text-sm font-mono text-zinc-100">—</span>
+                    <span class="text-sm text-muted" id="rTipLabel">Tip (20%)</span>
+                    <span id="rTip" class="text-sm font-mono text-ink">—</span>
                 </div>
                 <div class="flex items-center justify-between px-5 py-3">
-                    <span class="text-sm text-zinc-400">Total</span>
-                    <span id="rTotal" class="text-sm font-mono text-zinc-100 font-semibold">—</span>
+                    <span class="text-sm text-muted">Total</span>
+                    <span id="rTotal" class="text-sm font-mono text-ink font-semibold">—</span>
                 </div>
             </div>
         </div>
@@ -85,11 +84,11 @@ include 'includes/header.php';
         <!-- Round buttons -->
         <div class="flex gap-2">
             <button type="button" data-round="down"
-                    class="round-btn flex-1 py-2.5 rounded-xl border border-zinc-800 text-sm text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 transition-colors font-mono bg-zinc-925">
+                    class="round-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
                 <span class="round-label">Round down to whole $</span>
             </button>
             <button type="button" data-round="up"
-                    class="round-btn flex-1 py-2.5 rounded-xl border border-zinc-800 text-sm text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 transition-colors font-mono bg-zinc-925">
+                    class="round-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
                 <span class="round-label">Round up to whole $</span>
             </button>
         </div>
@@ -112,8 +111,8 @@ const perPersonBreakEl = document.getElementById('perPersonBreak');
 const tipButtons       = document.querySelectorAll('.tip-btn');
 const roundButtons     = document.querySelectorAll('.round-btn');
 
-const TIP_ACTIVE_CLASSES   = ['border-copper-700', 'text-copper-400'];
-const TIP_INACTIVE_CLASSES = ['border-zinc-700', 'text-zinc-300'];
+const TIP_ACTIVE_CLASSES   = ['border-accent-solid', 'text-accent-bright'];
+const TIP_INACTIVE_CLASSES = ['border-edge-strong', 'text-ink-dim'];
 
 function fmt(n) {
     return '$' + n.toFixed(2);
@@ -171,7 +170,7 @@ function render() {
 
     if (roundMode && bill > 0 && !rounded) roundMode = null; // rounding down would cut into the bill
     setActiveButton(roundButtons, btn => rounded && btn.dataset.round === roundMode,
-        TIP_ACTIVE_CLASSES, ['border-zinc-800', 'text-zinc-400']);
+        TIP_ACTIVE_CLASSES, ['border-edge', 'text-muted']);
 }
 
 function clearTipActive() {

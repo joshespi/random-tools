@@ -8,40 +8,40 @@ include 'includes/header.php';
     <!-- Left: canvas + templates -->
     <div class="lg:col-span-3 space-y-3">
 
-        <div class="rounded-xl border border-zinc-800 bg-zinc-925 p-4">
+        <div class="panel p-4">
             <canvas id="memeCanvas" class="w-full h-auto rounded-lg touch-none bg-black"></canvas>
         </div>
 
         <div class="flex flex-wrap gap-2">
             <button onclick="setAspect(1000,1000)" data-aspect="1000x1000"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-zinc-800 border-zinc-700 text-zinc-300">
+                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
                 Square
             </button>
             <button onclick="setAspect(1200,675)" data-aspect="1200x675"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-zinc-800 border-zinc-700 text-zinc-300">
+                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
                 Landscape
             </button>
             <button onclick="setAspect(800,1000)" data-aspect="800x1000"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-zinc-800 border-zinc-700 text-zinc-300">
+                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
                 Portrait
             </button>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="panel-head">
                 Templates
             </div>
             <div id="templateGrid" class="grid grid-cols-4 sm:grid-cols-5 gap-2 p-4"></div>
         </div>
 
         <div class="flex flex-wrap gap-2">
-            <label class="cursor-pointer px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-400 transition-colors">
+            <label class="cursor-pointer px-3 py-1.5 btn-secondary text-xs text-muted transition-colors">
                 Upload background
                 <input type="file" accept="image/*" class="hidden" onchange="handleUpload(event)">
             </label>
-            <span class="px-1 py-1.5 text-xs text-zinc-500 self-center">or paste / drop an image</span>
+            <span class="px-1 py-1.5 text-xs text-subtle self-center">or paste / drop an image</span>
             <button onclick="resetAll()"
-                    class="px-3 py-1.5 bg-transparent border border-zinc-800 rounded-lg text-xs text-zinc-500 hover:text-zinc-400 transition-colors">
+                    class="px-3 py-1.5 btn-ghost">
                 Reset
             </button>
         </div>
@@ -52,30 +52,30 @@ include 'includes/header.php';
 
         <div class="flex flex-wrap gap-2">
             <button onclick="addTextLayer('top')"
-                    class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
+                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
                 + Top text
             </button>
             <button onclick="addTextLayer('bottom')"
-                    class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
+                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
                 + Bottom text
             </button>
             <button onclick="addTextLayer('center')"
-                    class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors">
+                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
                 + Text
             </button>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="panel-head">
                 Text layers
             </div>
-            <div id="layerList" class="divide-y divide-zinc-800/60 max-h-52 overflow-y-auto"></div>
+            <div id="layerList" class="divide-y divide-edge/60 max-h-52 overflow-y-auto"></div>
         </div>
 
-        <div id="editorPanel" class="rounded-xl border border-zinc-800 bg-zinc-925 p-4"></div>
+        <div id="editorPanel" class="panel p-4"></div>
 
         <button onclick="downloadMeme()"
-                class="w-full py-3 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3 btn-cta text-lg">
             Download PNG
         </button>
     </div>
@@ -119,7 +119,7 @@ function renderTemplateGrid() {
     const el = document.getElementById('templateGrid');
     el.innerHTML = TEMPLATES.map(tpl => `
         <button onclick="setBackground('${tpl.id}')" title="${tpl.name}"
-                class="aspect-square rounded-lg border-2 transition-colors ${bg.id === tpl.id ? 'border-copper-600' : 'border-zinc-800 hover:border-zinc-600'}"
+                class="aspect-square rounded-lg border-2 transition-colors ${bg.id === tpl.id ? 'border-accent-strong' : 'border-edge hover:border-edge-hover'}"
                 style="${templatePreviewStyle(tpl)}"></button>
     `).join('');
 }
@@ -147,8 +147,8 @@ function setAspect(w, h) {
 function highlightAspect() {
     const buttons = document.querySelectorAll('.aspect-btn');
     setActiveButton(buttons, b => b.dataset.aspect === currentAspect,
-        ['bg-copper-700', 'border-copper-700', 'text-white'],
-        ['bg-zinc-800', 'border-zinc-700', 'text-zinc-300']);
+        ['bg-accent-solid', 'border-accent-solid', 'text-white'],
+        ['bg-raised', 'border-edge-strong', 'text-ink-dim']);
 }
 
 function drawCover(ctx, img, w, h) {
@@ -406,64 +406,64 @@ function updateLayer(field, value) {
 function renderLayerList() {
     const el = document.getElementById('layerList');
     if (layers.length === 0) {
-        el.innerHTML = '<div class="px-4 py-4 text-zinc-500 text-sm">No text yet — add some above.</div>';
+        el.innerHTML = '<div class="px-4 py-4 text-subtle text-sm">No text yet — add some above.</div>';
         return;
     }
     el.innerHTML = layers.map(l => `
         <div onclick="selectLayer('${l.id}')"
-             class="flex items-center gap-2 px-4 py-2.5 cursor-pointer transition-colors ${l.id === selectedId ? 'bg-zinc-800/60' : 'hover:bg-zinc-800/30'}">
-            <span class="flex-1 text-sm text-zinc-200 truncate">${escHtml(l.text.split('\n')[0] || '(empty)')}</span>
+             class="flex items-center gap-2 px-4 py-2.5 cursor-pointer transition-colors ${l.id === selectedId ? 'bg-raised/60' : 'hover:bg-raised/30'}">
+            <span class="flex-1 text-sm text-ink-soft truncate">${escHtml(l.text.split('\n')[0] || '(empty)')}</span>
             <button onclick="event.stopPropagation(); deleteLayer('${l.id}')"
-                    class="w-7 h-7 flex items-center justify-center text-zinc-500 hover:text-red-500 hover:bg-red-950/30 rounded transition-colors text-sm">
+                    class="w-7 h-7 flex items-center justify-center text-subtle hover:text-red-500 hover:bg-red-950/30 rounded transition-colors text-sm">
                 &#x2715;
             </button>
         </div>
     `).join('');
 }
 
-const ALIGN_ACTIVE   = ['bg-copper-700', 'border-copper-700', 'text-white'];
-const ALIGN_INACTIVE = ['bg-zinc-800', 'border-zinc-700', 'text-zinc-400'];
+const ALIGN_ACTIVE   = ['bg-accent-solid', 'border-accent-solid', 'text-white'];
+const ALIGN_INACTIVE = ['bg-raised', 'border-edge-strong', 'text-muted'];
 
 function updateEditorPanel() {
     const el = document.getElementById('editorPanel');
     const layer = layers.find(l => l.id === selectedId);
     if (!layer) {
-        el.innerHTML = '<p class="text-zinc-500 text-sm">Select or add a text layer to edit it. Drag text on the canvas to reposition, or use the arrow keys (Delete removes it).</p>';
+        el.innerHTML = '<p class="text-subtle text-sm">Select or add a text layer to edit it. Drag text on the canvas to reposition, or use the arrow keys (Delete removes it).</p>';
         return;
     }
     el.innerHTML = `
         <div class="space-y-3">
             <div>
-                <label class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Text</label>
+                <label class="eyebrow">Text</label>
                 <textarea rows="2" oninput="updateLayer('text', this.value)"
-                          class="mt-1 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600 resize-none">${escHtml(layer.text)}</textarea>
+                          class="mt-1 w-full field rounded-lg px-3 py-1.5 text-sm text-ink resize-none">${escHtml(layer.text)}</textarea>
             </div>
             <div class="flex items-center gap-3">
-                <label class="text-xs text-zinc-500 font-medium uppercase tracking-widest w-16 shrink-0">Size</label>
+                <label class="eyebrow w-16 shrink-0">Size</label>
                 <input type="range" min="16" max="200" value="${layer.fontSize}" oninput="updateLayer('fontSize', this.value)" class="flex-1">
             </div>
             <div class="flex items-center gap-4">
-                <label class="flex items-center gap-2 text-xs text-zinc-500">
+                <label class="flex items-center gap-2 text-xs text-subtle">
                     <span>Fill</span>
-                    <input type="color" value="${layer.color}" oninput="updateLayer('color', this.value)" class="w-8 h-8 rounded bg-zinc-800 border border-zinc-700 cursor-pointer">
+                    <input type="color" value="${layer.color}" oninput="updateLayer('color', this.value)" class="w-8 h-8 rounded bg-raised border border-edge-strong cursor-pointer">
                 </label>
-                <label class="flex items-center gap-2 text-xs text-zinc-500">
-                    <input type="checkbox" ${layer.stroke ? 'checked' : ''} onchange="updateLayer('stroke', this.checked)" class="accent-copper-600">
+                <label class="flex items-center gap-2 text-xs text-subtle">
+                    <input type="checkbox" ${layer.stroke ? 'checked' : ''} onchange="updateLayer('stroke', this.checked)" class="accent-accent-strong">
                     <span>Outline</span>
-                    <input type="color" value="${layer.strokeColor}" oninput="updateLayer('strokeColor', this.value)" class="w-8 h-8 rounded bg-zinc-800 border border-zinc-700 cursor-pointer">
+                    <input type="color" value="${layer.strokeColor}" oninput="updateLayer('strokeColor', this.value)" class="w-8 h-8 rounded bg-raised border border-edge-strong cursor-pointer">
                 </label>
             </div>
             <div class="flex items-center gap-2">
-                <span class="text-xs text-zinc-500 font-medium uppercase tracking-widest mr-1">Align</span>
+                <span class="eyebrow mr-1">Align</span>
                 ${['left', 'center', 'right'].map(a => `
                     <button onclick="updateLayer('align', '${a}')" data-align="${a}"
-                            class="align-btn px-3 py-1 rounded-lg text-xs border transition-colors hover:text-zinc-200 ${(layer.align === a ? ALIGN_ACTIVE : ALIGN_INACTIVE).join(' ')}">
+                            class="align-btn px-3 py-1 rounded-lg text-xs border transition-colors hover:text-ink-soft ${(layer.align === a ? ALIGN_ACTIVE : ALIGN_INACTIVE).join(' ')}">
                         ${a}
                     </button>
                 `).join('')}
             </div>
             <button onclick="deleteLayer('${layer.id}')"
-                    class="w-full px-3 py-1.5 bg-transparent hover:bg-red-950/40 border border-zinc-800 hover:border-red-900 rounded-lg text-sm text-red-700 hover:text-red-500 transition-colors">
+                    class="w-full px-3 py-1.5 btn-danger text-sm">
                 Delete text
             </button>
         </div>`;

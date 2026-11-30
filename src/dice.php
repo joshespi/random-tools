@@ -6,17 +6,16 @@ include 'includes/header.php';
 
     <!-- Left: options -->
     <div class="lg:col-span-2 space-y-3">
-        <div class="rounded-xl p-5 border border-zinc-800 space-y-5 bg-zinc-925">
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Options</div>
+        <div class="panel p-5 space-y-5">
+            <div class="eyebrow">Options</div>
 
             <!-- Die type -->
             <div>
-                <label class="block text-sm text-zinc-400 mb-2">Die type</label>
+                <label class="block text-sm text-muted mb-2">Die type</label>
                 <div class="flex flex-wrap gap-2">
                     <?php foreach ([4, 6, 8, 10, 12, 20, 100] as $sides): ?>
                         <button type="button" data-sides="<?= $sides ?>"
-                                class="die-btn flex-1 min-w-[52px] py-1.5 rounded-lg border border-zinc-700 text-sm font-mono text-zinc-300 hover:border-copper-700 hover:text-copper-400 transition-colors"
-                                style="background:#223241;">
+                                class="die-btn flex-1 min-w-[52px] py-1.5 rounded-lg border border-edge-strong bg-chip text-sm font-mono text-ink-dim hover:border-accent-solid hover:text-accent-bright transition-colors">
                             d<?= $sides ?>
                         </button>
                     <?php endforeach; ?>
@@ -26,29 +25,29 @@ include 'includes/header.php';
             <!-- Number of dice -->
             <div>
                 <div class="flex justify-between mb-2">
-                    <label for="countSlider" class="text-sm text-zinc-400">Number of dice</label>
-                    <span id="countLabel" class="text-sm font-mono text-copper-500">1</span>
+                    <label for="countSlider" class="text-sm text-muted">Number of dice</label>
+                    <span id="countLabel" class="text-sm font-mono text-accent">1</span>
                 </div>
                 <input id="countSlider" type="range" min="1" max="10" value="1" class="w-full">
             </div>
 
             <!-- Modifier -->
             <div>
-                <label class="block text-sm text-zinc-400 mb-2">Modifier</label>
+                <label class="block text-sm text-muted mb-2">Modifier</label>
                 <div class="flex items-center gap-2">
                     <button type="button" id="modDec" aria-label="Decrease modifier"
-                            class="w-9 h-9 flex items-center justify-center bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-300 text-lg font-bold transition-colors">&minus;</button>
+                            class="w-9 h-9 flex items-center justify-center btn-secondary text-ink-dim text-lg font-bold transition-colors">&minus;</button>
                     <input id="modInput" aria-label="Modifier" type="number" value="0"
-                           class="w-16 bg-zinc-800 border border-zinc-700 rounded-lg px-2 py-1.5 text-sm text-zinc-100 text-center font-mono focus:outline-none focus:ring-1 focus:ring-copper-600">
+                           class="w-16 field rounded-lg px-2 py-1.5 text-sm text-ink text-center font-mono">
                     <button type="button" id="modInc" aria-label="Increase modifier"
-                            class="w-9 h-9 flex items-center justify-center bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-zinc-300 text-lg font-bold transition-colors">+</button>
+                            class="w-9 h-9 flex items-center justify-center btn-secondary text-ink-dim text-lg font-bold transition-colors">+</button>
                 </div>
             </div>
         </div>
 
         <div class="flex flex-wrap gap-2">
             <button onclick="clearDiceHistory()"
-                    class="px-3 py-1.5 bg-transparent border border-zinc-800 rounded-lg text-xs text-zinc-500 hover:text-zinc-400 transition-colors">
+                    class="px-3 py-1.5 btn-ghost">
                 Clear history
             </button>
         </div>
@@ -57,28 +56,28 @@ include 'includes/header.php';
     <!-- Right: roll + result + history -->
     <div class="lg:col-span-3 space-y-3">
 
-        <div class="rounded-xl p-5 border border-zinc-800 text-center space-y-4 bg-zinc-925">
-            <div id="notationPreview" class="text-xs text-zinc-500 font-mono h-4">1d6</div>
+        <div class="panel p-5 text-center space-y-4">
+            <div id="notationPreview" class="text-xs text-subtle font-mono h-4">1d6</div>
 
             <div id="diceTray" class="min-h-[170px] flex flex-wrap content-center justify-center gap-3 py-2">
-                <span class="text-zinc-500 text-sm">Press Roll to throw the dice</span>
+                <span class="text-subtle text-sm">Press Roll to throw the dice</span>
             </div>
 
             <button id="rollBtn" onclick="doRoll()"
-                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 btn-cta text-xl">
                 Roll
             </button>
 
-            <div id="totalResult" aria-live="polite" class="text-5xl font-extrabold text-zinc-100 tracking-tight min-h-[3.5rem] flex items-center justify-center">&mdash;</div>
-            <div id="totalBreak" class="text-xs text-zinc-500 font-mono min-h-[1rem]"></div>
+            <div id="totalResult" aria-live="polite" class="text-5xl font-extrabold text-ink tracking-tight min-h-[3.5rem] flex items-center justify-center">&mdash;</div>
+            <div id="totalBreak" class="text-xs text-subtle font-mono min-h-[1rem]"></div>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="panel-head">
                 Recent rolls
             </div>
-            <div id="diceHistory" class="divide-y divide-zinc-800/60 max-h-64 overflow-y-auto">
-                <div class="px-4 py-3 text-zinc-500 text-sm">No rolls yet</div>
+            <div id="diceHistory" class="divide-y divide-edge/60 max-h-64 overflow-y-auto">
+                <div class="px-4 py-3 text-subtle text-sm">No rolls yet</div>
             </div>
         </div>
     </div>
@@ -88,8 +87,8 @@ include 'includes/header.php';
     .die-tile {
         width: 64px; height: 64px;
         border-radius: 1rem;
-        border: 2px solid #4a6072;
-        background: linear-gradient(145deg, #374d60, #1a2937);
+        border: 2px solid var(--die-edge);
+        background: linear-gradient(145deg, var(--die-top), var(--die-bottom));
         box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 3px 8px rgba(0,0,0,.35);
         display: flex; align-items: center; justify-content: center;
         flex-shrink: 0;
@@ -99,11 +98,11 @@ include 'includes/header.php';
         animation-timing-function: ease-in-out;
         animation-iteration-count: infinite;
         animation-direction: alternate;
-        border-color: #687e90;
+        border-color: var(--metal);
     }
     .die-tile.settled {
         animation: dieSettle 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-        border-color: #c07645;
+        border-color: var(--bronze);
         transition: border-color 0.5s ease-out;
     }
     @keyframes dieShake {
@@ -117,7 +116,7 @@ include 'includes/header.php';
     }
     .die-face-inner {
         font-weight: 800;
-        color: #f4f4f5;
+        color: var(--ink);
         line-height: 1;
     }
     .die-face-inner.num-6, .die-face-inner.num-8, .die-face-inner.num-10, .die-face-inner.num-12, .die-face-inner.num-20 {
@@ -174,7 +173,7 @@ function pipSvg(value) {
     const dots = (PIP_LAYOUT[value] || []).map(([x, y]) =>
         `<circle cx="${x}" cy="${y}" r="2.1" fill="currentColor"></circle>`
     ).join('');
-    return `<svg width="28" height="28" viewBox="0 0 24 24" class="text-zinc-100" aria-hidden="true">${dots}</svg>`;
+    return `<svg width="28" height="28" viewBox="0 0 24 24" class="text-ink" aria-hidden="true">${dots}</svg>`;
 }
 
 function setSides(sides) {
@@ -182,8 +181,8 @@ function setSides(sides) {
     setActiveButton(
         dieButtons,
         btn => Number(btn.dataset.sides) === sides,
-        ['border-copper-700', 'text-copper-400'],
-        ['border-zinc-700', 'text-zinc-300']
+        ['border-accent-solid', 'text-accent-bright'],
+        ['border-edge-strong', 'text-ink-dim']
     );
     saveState();
     updateNotation();
@@ -312,10 +311,10 @@ function renderHistory() {
     renderCappedList(historyEl, state.history, 30, h => {
         const label = `${notation(h.sides, h.count, h.modifier)} = ${h.total}`;
         return `<div class="flex items-center gap-2 px-4 py-2.5">
-            <span class="flex-1 text-sm text-zinc-300 font-mono">${label}</span>
-            <span class="text-xs text-zinc-500">${h.rolls.join(', ')}</span>
+            <span class="flex-1 text-sm text-ink-dim font-mono">${label}</span>
+            <span class="text-xs text-subtle">${h.rolls.join(', ')}</span>
         </div>`;
-    }, '<div class="px-4 py-3 text-zinc-500 text-sm">No rolls yet</div>');
+    }, '<div class="px-4 py-3 text-subtle text-sm">No rolls yet</div>');
 }
 
 async function clearDiceHistory() {

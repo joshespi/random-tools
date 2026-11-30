@@ -116,8 +116,8 @@ $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
                 document.body.appendChild(host);
             }
             const t = document.createElement('div');
-            t.className = 'pointer-events-auto max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-lg bg-zinc-900 '
-                + (kind === 'error' ? 'border-red-900 text-red-300' : 'border-zinc-700 text-zinc-200');
+            t.className = 'pointer-events-auto max-w-sm rounded-lg border px-4 py-2.5 text-sm shadow-lg bg-sunken '
+                + (kind === 'error' ? 'border-red-900 text-red-300' : 'border-edge-strong text-ink-soft');
             t.textContent = message;
             host.appendChild(t);
             setTimeout(() => t.remove(), 3500);
@@ -128,12 +128,12 @@ $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
         function appDialog(opts) {
             return new Promise(resolve => {
                 const d = document.createElement('dialog');
-                d.className = 'rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-100 p-0 w-[calc(100%-2rem)] max-w-sm backdrop:bg-black/60';
+                d.className = 'rounded-xl border border-edge-strong bg-sunken text-ink p-0 w-[calc(100%-2rem)] max-w-sm backdrop:bg-black/60';
                 const form = document.createElement('form');
                 form.method = 'dialog';
                 form.className = 'p-5 space-y-4';
                 const msg = document.createElement('p');
-                msg.className = 'text-sm text-zinc-200';
+                msg.className = 'text-sm text-ink-soft';
                 msg.textContent = opts.message;
                 form.appendChild(msg);
                 let input = null;
@@ -142,7 +142,7 @@ $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
                     input.type = 'text';
                     input.value = opts.defaultValue || '';
                     input.setAttribute('aria-label', opts.message);
-                    input.className = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600';
+                    input.className = 'w-full field rounded-lg px-3 py-2 text-sm text-ink';
                     form.appendChild(input);
                 }
                 const row = document.createElement('div');
@@ -150,11 +150,11 @@ $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
                 const cancel = document.createElement('button');
                 cancel.type = 'button';
                 cancel.textContent = 'Cancel';
-                cancel.className = 'px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-sm text-zinc-300 transition-colors';
+                cancel.className = 'px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors';
                 const ok = document.createElement('button');
                 ok.type = 'submit';
                 ok.textContent = opts.confirmLabel || 'OK';
-                ok.className = (opts.danger ? 'bg-red-800 hover:bg-red-700' : 'bg-copper-700 hover:bg-copper-600')
+                ok.className = (opts.danger ? 'bg-red-800 hover:bg-red-700' : 'btn-cta')
                     + ' px-3 py-1.5 rounded-lg text-sm text-white font-semibold transition-colors';
                 row.append(cancel, ok);
                 form.appendChild(row);
@@ -187,7 +187,7 @@ $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
         }
     </script>
 </head>
-<body class="text-zinc-100 min-h-screen font-sans antialiased">
+<body class="text-ink min-h-screen font-sans antialiased">
 
 <a href="#workspace" class="skip-link">Skip to content</a>
 <header class="rail">

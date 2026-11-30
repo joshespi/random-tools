@@ -6,7 +6,7 @@ include 'includes/header.php';
 
     <!-- Left: coin + flip -->
     <div class="lg:col-span-3 space-y-3">
-        <div class="rounded-xl p-5 border border-zinc-800 text-center space-y-5 bg-zinc-925">
+        <div class="panel p-5 text-center space-y-5">
             <div class="coin-stage">
                 <div class="coin-toss" id="coinToss">
                     <div class="coin" id="coin">
@@ -17,43 +17,43 @@ include 'includes/header.php';
             </div>
 
             <button id="flipBtn" onclick="doFlip()"
-                    class="w-full py-4 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-xl tracking-tight transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100">
+                    class="w-full py-4 btn-cta text-xl">
                 Flip
             </button>
-            <div id="flipResultLabel" class="text-xs text-zinc-500 font-mono h-4" aria-live="polite"></div>
+            <div id="flipResultLabel" class="text-xs text-subtle font-mono h-4" aria-live="polite"></div>
         </div>
     </div>
 
     <!-- Right: tally + history -->
     <div class="lg:col-span-2 space-y-3">
-        <div class="rounded-xl border border-zinc-800 bg-zinc-925 p-4">
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest mb-3">Tally</div>
+        <div class="panel p-4">
+            <div class="eyebrow mb-3">Tally</div>
             <div class="grid grid-cols-3 gap-2 text-center">
                 <div>
-                    <div id="headsCount" class="text-2xl font-extrabold font-mono text-zinc-100">0</div>
-                    <div class="text-xs text-zinc-500 mt-1">Heads</div>
+                    <div id="headsCount" class="text-2xl font-extrabold font-mono text-ink">0</div>
+                    <div class="text-xs text-subtle mt-1">Heads</div>
                 </div>
                 <div>
-                    <div id="tailsCount" class="text-2xl font-extrabold font-mono text-zinc-100">0</div>
-                    <div class="text-xs text-zinc-500 mt-1">Tails</div>
+                    <div id="tailsCount" class="text-2xl font-extrabold font-mono text-ink">0</div>
+                    <div class="text-xs text-subtle mt-1">Tails</div>
                 </div>
                 <div>
-                    <div id="streakCount" class="text-2xl font-extrabold font-mono text-copper-500">0</div>
-                    <div id="streakLabel" class="text-xs text-zinc-500 mt-1">Streak</div>
+                    <div id="streakCount" class="text-2xl font-extrabold font-mono text-accent">0</div>
+                    <div id="streakLabel" class="text-xs text-subtle mt-1">Streak</div>
                 </div>
             </div>
             <button onclick="resetTally()"
-                    class="w-full mt-4 px-3 py-1.5 bg-transparent border border-zinc-800 rounded-lg text-xs text-zinc-500 hover:text-zinc-400 transition-colors">
+                    class="w-full mt-4 px-3 py-1.5 btn-ghost">
                 Reset tally
             </button>
         </div>
 
-        <div class="rounded-xl border border-zinc-800 overflow-hidden bg-zinc-925">
-            <div class="px-4 py-2.5 border-b border-zinc-800 text-xs text-zinc-500 font-medium uppercase tracking-widest">
+        <div class="panel overflow-hidden">
+            <div class="panel-head">
                 Recent flips
             </div>
             <div id="flipHistory" class="flex flex-wrap gap-1.5 p-4 max-h-28 overflow-y-auto">
-                <span class="text-zinc-500 text-sm">No flips yet</span>
+                <span class="text-subtle text-sm">No flips yet</span>
             </div>
         </div>
     </div>
@@ -75,8 +75,8 @@ include 'includes/header.php';
         border: 3px solid rgba(255,255,255,0.08);
         box-shadow: 0 6px 18px rgba(0,0,0,.5), inset 0 0 0 2px rgba(255,255,255,.04);
     }
-    .coin-front { background: radial-gradient(circle at 35% 30%, #687e90, #253747 70%); color: #f4f4f5; }
-    .coin-back  { background: radial-gradient(circle at 35% 30%, #c07645, #65371e 70%); color: #ffe1c1; transform: rotateY(180deg); }
+    .coin-front { background: radial-gradient(circle at 35% 30%, var(--metal), var(--metal-dark) 70%); color: var(--ink); }
+    .coin-back  { background: radial-gradient(circle at 35% 30%, var(--bronze), var(--bronze-dark) 70%); color: var(--bronze-ink); transform: rotateY(180deg); }
 
     .coin-toss.tossing { animation: coinArc 1.05s cubic-bezier(.33,.66,.66,1) 1; }
     @media (prefers-reduced-motion: reduce) { .coin-toss.tossing { animation: none; } }
@@ -169,9 +169,9 @@ function renderFlipHistory() {
         const isLatest = idx === 0;
         const isHeads = h.face === 'H';
         return `<span class="w-7 h-7 flex items-center justify-center rounded-full text-xs font-mono font-bold
-                     ${isHeads ? 'bg-zinc-800 text-zinc-200 border border-zinc-700' : 'bg-copper-950/60 text-copper-300 border border-copper-900'}
-                     ${isLatest ? 'ring-1 ring-copper-600' : ''}">${h.face}</span>`;
-    }, '<span class="text-zinc-500 text-sm">No flips yet</span>');
+                     ${isHeads ? 'bg-raised text-ink-soft border border-edge-strong' : 'bg-accent-wash/60 text-accent-pale border border-accent-deep'}
+                     ${isLatest ? 'ring-1 ring-accent-strong' : ''}">${h.face}</span>`;
+    }, '<span class="text-subtle text-sm">No flips yet</span>');
 }
 
 async function resetTally() {

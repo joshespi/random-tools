@@ -26,14 +26,14 @@ include 'includes/header.php';
 <div class="grid grid-cols-1 lg:grid-cols-5 gap-5">
 
     <form id="phraseForm" class="lg:col-span-2 space-y-3" onsubmit="event.preventDefault();">
-        <div class="rounded-xl p-5 border border-zinc-800 space-y-5 bg-zinc-925">
+        <div class="panel p-5 space-y-5">
 
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Options</div>
+            <div class="eyebrow">Options</div>
 
             <div>
                 <div class="flex justify-between mb-2">
-                    <label for="wordCount" class="text-sm text-zinc-400">Word count</label>
-                    <span id="wcLabel" class="text-sm font-mono text-copper-500"><?= $wordCount ?></span>
+                    <label for="wordCount" class="text-sm text-muted">Word count</label>
+                    <span id="wcLabel" class="text-sm font-mono text-accent"><?= $wordCount ?></span>
                 </div>
                 <input type="range" id="wordCount" name="word_count" min="2" max="10" value="<?= $wordCount ?>"
                        oninput="document.getElementById('wcLabel').textContent = this.value"
@@ -41,9 +41,9 @@ include 'includes/header.php';
             </div>
 
             <div>
-                <label for="delimSelect" class="block text-sm text-zinc-400 mb-2">Delimiter</label>
+                <label for="delimSelect" class="block text-sm text-muted mb-2">Delimiter</label>
                 <select name="delimiter" id="delimSelect" onchange="toggleCustom(this.value)"
-                        class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
+                        class="w-full field rounded-lg px-3 py-2 text-sm text-ink">
                     <?php foreach ($delimOptions as $val => $label): ?>
                         <option value="<?= htmlspecialchars($val) ?>" <?= $delimiter === $val ? 'selected' : '' ?>>
                             <?= htmlspecialchars($label) ?>
@@ -53,52 +53,52 @@ include 'includes/header.php';
                 <input type="text" name="custom_delim" id="customDelimInput"
                        value="<?= htmlspecialchars($customDelim) ?>"
                        placeholder="e.g.  ::  or  ~" aria-label="Custom delimiter"
-                       class="mt-2 w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600 <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
+                       class="mt-2 w-full field rounded-lg px-3 py-2 text-sm text-ink placeholder-subtle <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
             </div>
 
             <div>
-                <label class="block text-sm text-zinc-400 mb-2">Capitalisation</label>
+                <label class="block text-sm text-muted mb-2">Capitalisation</label>
                 <div class="grid grid-cols-2 gap-y-2 gap-x-4">
                     <?php foreach (['random' => 'Random caps', 'lower' => 'all lowercase', 'upper' => 'ALL UPPERCASE', 'title' => 'Title Case', 'camel' => 'camelCase'] as $val => $label): ?>
                         <label class="flex items-center gap-2 cursor-pointer">
                             <input type="radio" name="case_mode" value="<?= $val ?>" <?= $caseMode === $val ? 'checked' : '' ?>
-                                   class="accent-copper-600">
-                            <span class="text-sm text-zinc-300 font-mono"><?= htmlspecialchars($label) ?></span>
+                                   class="accent-accent-strong">
+                            <span class="text-sm text-ink-dim font-mono"><?= htmlspecialchars($label) ?></span>
                         </label>
                     <?php endforeach; ?>
                 </div>
             </div>
 
             <div>
-                <label class="block text-sm text-zinc-400 mb-2">Append</label>
+                <label class="block text-sm text-muted mb-2">Append</label>
                 <div class="space-y-2">
                     <label class="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" name="append_num" <?= $appendNum ? 'checked' : '' ?> class="accent-copper-600">
-                        <span class="text-sm text-zinc-300">Random 2-digit number</span>
+                        <input type="checkbox" name="append_num" <?= $appendNum ? 'checked' : '' ?> class="accent-accent-strong">
+                        <span class="text-sm text-ink-dim">Random 2-digit number</span>
                     </label>
                     <label class="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" name="append_sym" <?= $appendSym ? 'checked' : '' ?> class="accent-copper-600">
-                        <span class="text-sm text-zinc-300">Random symbol  ( ! @ # $ … )</span>
+                        <input type="checkbox" name="append_sym" <?= $appendSym ? 'checked' : '' ?> class="accent-accent-strong">
+                        <span class="text-sm text-ink-dim">Random symbol  ( ! @ # $ … )</span>
                     </label>
                 </div>
             </div>
 
             <div>
-                <label for="quantity" class="block text-sm text-zinc-400 mb-2">How many</label>
+                <label for="quantity" class="block text-sm text-muted mb-2">How many</label>
                 <input type="number" id="quantity" name="quantity" min="1" max="20" value="<?= $quantity ?>"
-                       class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:ring-1 focus:ring-copper-600">
+                       class="w-full field rounded-lg px-3 py-2 text-sm text-ink">
             </div>
         </div>
 
         <button type="button" id="rerollBtn"
-                class="w-full py-3.5 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3.5 btn-cta text-lg">
             Re-roll
         </button>
     </form>
 
     <div class="lg:col-span-3 order-first lg:order-none">
         <div id="phraseList" class="space-y-2"></div>
-        <div class="mt-3 text-xs text-zinc-500 font-mono flex flex-wrap gap-x-4 gap-y-1">
+        <div class="mt-3 text-xs text-subtle font-mono flex flex-wrap gap-x-4 gap-y-1">
             <span>pool: <?= count($WORDS) ?> words</span>
             <span id="entropySummary"></span>
             <span>click a passphrase to select all</span>
@@ -188,7 +188,7 @@ function entropyBits(s) {
 
 function strengthLabel(bits) {
     if (bits < 40) return { label: 'weak',      cls: 'text-yellow-600' };
-    if (bits < 60) return { label: 'okay',      cls: 'text-zinc-400'   };
+    if (bits < 60) return { label: 'okay',      cls: 'text-muted'   };
     if (bits < 80) return { label: 'strong',    cls: 'text-emerald-500'};
     return            { label: 'excellent', cls: 'text-emerald-400'};
 }
@@ -200,10 +200,10 @@ function render() {
     for (let i = 0; i < s.quantity; i++) phrases.push(buildPhrase(s));
 
     list.innerHTML = phrases.map(p => `
-        <div class="rounded-xl border border-zinc-800 px-4 py-3 flex items-center gap-3 bg-zinc-925">
-            <code class="flex-1 font-mono text-sm text-zinc-100 break-all select-all tracking-wide">${escHtml(p)}</code>
+        <div class="panel px-4 py-3 flex items-center gap-3">
+            <code class="flex-1 font-mono text-sm text-ink break-all select-all tracking-wide">${escHtml(p)}</code>
             <button type="button" data-phrase="${escHtml(p)}"
-                    class="phrase-copy shrink-0 px-3 py-1 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-500 hover:text-zinc-300 transition-colors font-mono">
+                    class="phrase-copy shrink-0 px-3 py-1 btn-secondary text-xs text-subtle hover:text-ink-dim transition-colors font-mono">
                 copy
             </button>
         </div>
@@ -233,7 +233,7 @@ function copyText(btn, text) {
         }, 1500);
     };
     copyToClipboard(text)
-        .then(() => flash('copied', ['text-copper-500', 'border-copper-900']))
+        .then(() => flash('copied', ['text-accent', 'border-accent-deep']))
         .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 

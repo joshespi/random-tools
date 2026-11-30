@@ -11,18 +11,18 @@ $presets = [
 $encodings = ['base64' => 'Base64', 'base64url' => 'Base64 URL-safe', 'hex' => 'Hex', 'uuid' => 'UUID v4'];
 $first = $presets['laravel'];
 
-$field = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-copper-600';
+$field = 'w-full field rounded-lg px-3 py-2 text-sm text-ink placeholder-subtle';
 include 'includes/header.php';
 ?>
 
 <div class="grid grid-cols-1 lg:grid-cols-5 gap-5">
 
     <form id="keyForm" class="lg:col-span-2 space-y-3" onsubmit="event.preventDefault();">
-        <div class="rounded-xl p-5 border border-zinc-800 space-y-5 bg-zinc-925">
-            <div class="text-xs text-zinc-500 font-medium uppercase tracking-widest">Options</div>
+        <div class="panel p-5 space-y-5">
+            <div class="eyebrow">Options</div>
 
             <div>
-                <label for="preset" class="block text-sm text-zinc-400 mb-2">Preset</label>
+                <label for="preset" class="block text-sm text-muted mb-2">Preset</label>
                 <select id="preset" name="preset" class="<?= $field ?>">
                     <?php foreach ($presets as $id => $p): ?>
                         <option value="<?= $id ?>"><?= htmlspecialchars($p['label']) ?></option>
@@ -31,7 +31,7 @@ include 'includes/header.php';
             </div>
 
             <div>
-                <label for="encoding" class="block text-sm text-zinc-400 mb-2">Encoding</label>
+                <label for="encoding" class="block text-sm text-muted mb-2">Encoding</label>
                 <select id="encoding" name="encoding" class="<?= $field ?>">
                     <?php foreach ($encodings as $id => $label): ?>
                         <option value="<?= $id ?>" <?= $first['encoding'] === $id ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
@@ -40,31 +40,31 @@ include 'includes/header.php';
             </div>
 
             <div id="bytesRow">
-                <label for="bytes" class="block text-sm text-zinc-400 mb-2">Random bytes</label>
+                <label for="bytes" class="block text-sm text-muted mb-2">Random bytes</label>
                 <input type="number" id="bytes" name="bytes" min="1" max="256" value="<?= $first['bytes'] ?>" class="<?= $field ?>">
             </div>
 
             <div>
-                <label for="prefix" class="block text-sm text-zinc-400 mb-2">Prefix <span class="text-zinc-600">(optional)</span></label>
+                <label for="prefix" class="block text-sm text-muted mb-2">Prefix <span class="text-faint">(optional)</span></label>
                 <input type="text" id="prefix" name="prefix" value="<?= htmlspecialchars($first['prefix']) ?>"
                        placeholder="e.g. base64: or sk_" class="<?= $field ?>">
             </div>
 
             <div>
-                <label for="quantity" class="block text-sm text-zinc-400 mb-2">How many</label>
+                <label for="quantity" class="block text-sm text-muted mb-2">How many</label>
                 <input type="number" id="quantity" name="quantity" min="1" max="20" value="1" class="<?= $field ?>">
             </div>
         </div>
 
         <button type="button" id="rerollBtn"
-                class="w-full py-3.5 bg-copper-700 hover:bg-copper-600 active:scale-95 rounded-xl text-white font-bold text-lg tracking-tight transition-all">
+                class="w-full py-3.5 btn-cta text-lg">
             Generate
         </button>
     </form>
 
     <div class="lg:col-span-3 order-first lg:order-none">
         <div id="keyList" class="space-y-2"></div>
-        <div class="mt-3 text-xs text-zinc-500 font-mono flex flex-wrap gap-x-4 gap-y-1">
+        <div class="mt-3 text-xs text-subtle font-mono flex flex-wrap gap-x-4 gap-y-1">
             <span id="bitsSummary"></span>
             <span>generated in your browser, never sent anywhere</span>
         </div>
@@ -98,10 +98,10 @@ function render() {
     document.getElementById('bytesRow').classList.toggle('hidden', isUuid);
     document.getElementById('bitsSummary').textContent = `${isUuid ? 122 : bytes * 8} bits of randomness`;
     document.getElementById('keyList').innerHTML = keys.map(k => `
-        <div class="rounded-xl border border-zinc-800 px-4 py-3 flex items-center gap-3 bg-zinc-925">
-            <code class="flex-1 font-mono text-sm text-zinc-100 break-all select-all">${escHtml(k)}</code>
+        <div class="panel px-4 py-3 flex items-center gap-3">
+            <code class="flex-1 font-mono text-sm text-ink break-all select-all">${escHtml(k)}</code>
             <button type="button" data-key="${escHtml(k)}"
-                    class="key-copy shrink-0 px-3 py-1 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-500 hover:text-zinc-300 transition-colors font-mono">
+                    class="key-copy shrink-0 px-3 py-1 btn-secondary text-xs text-subtle hover:text-ink-dim transition-colors font-mono">
                 copy
             </button>
         </div>
@@ -119,7 +119,7 @@ function copyText(btn, text) {
         }, 1500);
     };
     copyToClipboard(text)
-        .then(() => flash('copied', ['text-copper-500', 'border-copper-900']))
+        .then(() => flash('copied', ['text-accent', 'border-accent-deep']))
         .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 
