@@ -110,7 +110,7 @@ async function api(path, body) {
         : { method: 'GET' });
     let data = {};
     try { data = await res.json(); } catch {}
-    if (!res.ok) throw new Error(data.error || 'The request failed.');
+    if (!res.ok) throw Object.assign(new Error(data.error || 'The request failed.'), { status: res.status });
     return data;
 }
 
@@ -273,7 +273,18 @@ if (draft) {
     $('title').value = typeof draft.title === 'string' ? draft.title.slice(0, MAX_TITLE) : '';
 }
 
-api('/status').then(data => {
+// The sidecar can be briefly down (deploy rebuild, restart), so retry before giving up.
+async function loadStatus(attempt = 0) {
+    try { return await api('/status'); }
+    catch (e) {
+        // Retry network failures and 5xx only; a 4xx won't fix itself.
+        if (attempt >= 4 || (e.status && e.status < 500)) throw e;
+        await new Promise(r => setTimeout(r, 1000 * 2 ** attempt)); // 1, 2, 4, 8s
+        return loadStatus(attempt + 1);
+    }
+}
+
+loadStatus().then(data => {
     voices = Array.isArray(data.voices) ? data.voices : [];
     if (Number.isFinite(data.maxChars) && data.maxChars > 0) maxChars = data.maxChars;
     if (Number.isFinite(data.ttlHours) && data.ttlHours > 0) ttlHours = data.ttlHours;
