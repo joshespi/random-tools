@@ -126,12 +126,20 @@ main() {
 
     # --- 3. Smoke test --------------------------------------------------------
     # The host port is whatever compose published for web:80, so ask it.
-    local hostport url tries=0 healthy=0
+    # Storyvoice is checked through web's proxy, so this also covers the Apache
+    # proxy config; it must answer with at least one voice.
+    local hostport url sv_url failed tries=0 healthy=0
     hostport="$(docker compose port web 80)"
     url="http://localhost:${hostport##*:}/"
-    while [ "$tries" -lt 5 ]; do
+    sv_url="${url}storyvoice/api/status"
+    failed=$url
+    while [ "$tries" -lt 10 ]; do
         tries=$((tries + 1))
-        if curl -fsS -o /dev/null --max-time 15 "$url"; then
+        if ! curl -fsS -o /dev/null --max-time 15 "$url"; then
+            failed=$url
+        elif ! [[ "$(curl -fsS --max-time 5 "$sv_url" || true)" == *'"voices":[{'* ]]; then
+            failed=$sv_url
+        else
             healthy=1
             break
         fi
@@ -144,8 +152,8 @@ main() {
         fi
         echo "Deployed $(git rev-parse --short HEAD)."
     else
-        echo "ERROR: health check $url failed" >&2
-        docker compose logs --tail 50 web >&2
+        echo "ERROR: health check $failed failed" >&2
+        docker compose logs --tail 50 web storyvoice >&2
         echo "To roll back:  scripts/deploy.sh --rollback" >&2
         exit 1
     fi
