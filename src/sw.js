@@ -33,6 +33,8 @@ self.addEventListener('fetch', e => {
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
     const sameOrigin = url.origin === location.origin;
+    // Storyvoice job polls and MP3s must always hit the network.
+    if (url.pathname.startsWith('/storyvoice/')) return;
     const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
     if (!sameOrigin && !isFont) return;
 

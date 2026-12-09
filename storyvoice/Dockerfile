@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+FROM node:22-bookworm-slim
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=43188 \
+    PYTHON_BIN=/opt/piper/bin/python \
+    PYTHONUNBUFFERED=1 \
+    PYTHONIOENCODING=utf-8 \
+    OMP_NUM_THREADS=2
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg ca-certificates \
+    && python3 -m venv /opt/piper \
+    && /opt/piper/bin/pip install --no-cache-dir piper-tts==1.8.0 \
+    && /opt/piper/bin/python -m piper --help > /dev/null \
+    && ffmpeg -version > /dev/null \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Piper voices, pinned by checksum (rhasspy/piper-voices v1.0.0).
+ADD --chown=node:node --checksum=sha256:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
+    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx /app/voices/
+ADD --chown=node:node --checksum=sha256:efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0 \
+    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json /app/voices/
+ADD --chown=node:node --checksum=sha256:a1f60584620a2bed203de823d08f5abb336fb15f3d6f33f8c341e3e2cabf5dde \
+    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alan/low/en_GB-alan-low.onnx /app/voices/
+ADD --chown=node:node --checksum=sha256:c8164cc04b6ce102c651ce4a1e788e8429fa638501fca0723860718d4b44637e \
+    https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alan/low/en_GB-alan-low.onnx.json /app/voices/
+# Voice licence attribution.
+COPY --chown=node:node voices/alan-MODEL_CARD.md voices/lessac-MODEL_CARD.md /app/voices/
+
+COPY --chown=node:node server.mjs ./
+RUN mkdir -p /app/audio && chown node:node /app/audio
+USER node
+EXPOSE 43188
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD node -e "fetch('http://127.0.0.1:43188/api/status').then(async r=>{const s=await r.json();process.exit(r.ok&&s.voices.length?0:1)}).catch(()=>process.exit(1))"
+CMD ["node", "server.mjs"]

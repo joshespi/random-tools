@@ -5,4 +5,24 @@ services:
       - "8083:80"
     volumes:
       - ./src:/var/www/html
+    depends_on: [storyvoice]
     restart: unless-stopped
+
+  storyvoice:
+    build: ./storyvoice
+    init: true
+    environment:
+      SV_MAX_CHARS: ${SV_MAX_CHARS:-20000}
+      SV_PER_IP_PER_HOUR: ${SV_PER_IP_PER_HOUR:-5}
+      SV_GLOBAL_PER_HOUR: ${SV_GLOBAL_PER_HOUR:-30}
+      SV_AUDIO_TTL_HOURS: ${SV_AUDIO_TTL_HOURS:-24}
+    volumes: [storyvoice-audio:/app/audio]
+    # Keeps a long narration from starving web on the same host.
+    cpus: ${SV_CPUS:-2}
+    mem_limit: ${SV_MEM_LIMIT:-1g}
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+
+volumes:
+  storyvoice-audio:
