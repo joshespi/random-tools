@@ -1,48 +1,156 @@
-#!/bin/sh
-# Pulls the repo, stamps src/VERSION with the deployed commit, and brings the stack up to date.
-# The stamp drives the CSS cache-buster and the service worker cache, so clients update on every deploy.
-# Rebuilds the image only when Docker files changed.
-# Usage: scripts/deploy.sh [--no-pull] [--rebuild]
-set -eu
+#!/usr/bin/env bash
+# Brings the running stack up to date. Run from the repo root on the server:
+#
+#   scripts/deploy.sh                    # tip of main
+#   DEPLOY_REF=v1.2.0 scripts/deploy.sh  # an exact tag or commit (what CI does)
+#   scripts/deploy.sh --rollback         # undo the last deploy, if it failed
+#
+# CI reaches this through /usr/local/bin/deploy-app on the server; see
+# docs/deploy-runner.md. A DEPLOY_REF or --rollback leaves the checkout on a
+# detached HEAD, which is expected.
+#
+# Order: pick the code, stamp src/VERSION with the short commit hash (the
+# footer, CSS cache-buster and service worker read it, so clients update on
+# every deploy), rebuild the image only when Docker files changed, then
+# (re)start the web container and check it answers on its published port.
+#
+# Usage: scripts/deploy.sh [--no-pull] [--rebuild] [--rollback]
+#
+# Everything is inside main() so bash parses it up front: the git checkout
+# below can rewrite this very script mid-run, and bash otherwise reads scripts
+# lazily line by line.
+set -euo pipefail
 
-cd "$(dirname "$0")/.."
-
-pull=1
-force_build=0
-for arg in "$@"; do
-    case "$arg" in
-        --no-pull) pull=0 ;;
-        --rebuild) force_build=1 ;;
-        *) echo "Usage: $0 [--no-pull] [--rebuild]" >&2; exit 2 ;;
-    esac
-done
-
-# Paths whose change means the image or service definitions need rebuilding.
-BUILD_PATHS="Dockerfile docker-compose.yml"
-
-before=$(git rev-parse HEAD)
-if [ "$pull" = 1 ]; then
-    echo "==> git pull"
-    git pull --ff-only
-fi
-after=$(git rev-parse HEAD)
-
-echo "==> stamp version"
-git rev-parse --short HEAD > src/VERSION
-
-rebuild=$force_build
-# shellcheck disable=SC2086
-if [ "$before" != "$after" ] && ! git diff --quiet "$before" "$after" -- $BUILD_PATHS; then
-    echo "==> Docker files changed since $(git rev-parse --short "$before")"
-    rebuild=1
+# Two deploys at once would race on git and compose. A second invocation waits
+# for the lock for up to 10 minutes, then gives up. The lock lives in the
+# checkout (gitignored), not a shared /tmp another user may own.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+exec 9>.deploy.lock
+if ! flock -w 600 9; then
+    echo "ERROR: another deploy is still running" >&2
+    exit 1
 fi
 
-if [ "$rebuild" = 1 ]; then
-    echo "==> docker compose up -d --build"
-    docker compose up -d --build
-else
-    echo "==> docker compose up -d"
-    docker compose up -d
-fi
+main() {
+    local pull=1 force_build=0 rollback=0
+    for arg in "$@"; do
+        case "$arg" in
+            --no-pull) pull=0 ;;
+            --rebuild) force_build=1 ;;
+            --rollback) rollback=1 ;;
+            *) echo "Usage: $0 [--no-pull] [--rebuild] [--rollback]" >&2; exit 2 ;;
+        esac
+    done
 
-echo "Deployed $(cat src/VERSION)."
+    # --- 1. Pick the code -----------------------------------------------------
+    # Refuse to deploy over hand-edits to tracked files; a checkout would either
+    # fail halfway or silently keep a stale hotfix. Untracked files (src/VERSION,
+    # the lock, .deploy-previous) are fine. --no-pull moves no code, so edits
+    # are allowed there.
+    if [ "$pull" = 1 ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        echo "ERROR: tracked files were edited on this server — commit or discard them first:" >&2
+        git status --short --untracked-files=no >&2
+        exit 1
+    fi
+
+    local before after ref="${DEPLOY_REF:-}"
+    before="$(git rev-parse HEAD)"
+
+    # .deploy-previous is one line, "<from> <to> <state>", written by the last
+    # deploy that moved the code. state is "pending" from the checkout until
+    # the health check passes, then "ok"; a rollback sets it to "rolled-back".
+    if [ "$rollback" = 1 ]; then
+        # Undo only a deploy that moved the code and then failed. CI calls this
+        # after any failed deploy step, including one that died before its
+        # checkout (lock, dirty tree, bad ref); rolling back then would take
+        # the healthy live commit back a version.
+        local prev_from="" prev_to="" prev_state=""
+        if [ -s .deploy-previous ]; then
+            read -r prev_from prev_to prev_state < .deploy-previous || true
+        fi
+        if [ "$prev_state" != pending ] || [ "$prev_to" != "$before" ]; then
+            echo "ERROR: nothing to roll back; no failed deploy left ${before:0:7} live" >&2
+            if [ -n "$prev_from" ]; then
+                echo "To go back anyway:  DEPLOY_REF=$prev_from scripts/deploy.sh" >&2
+            fi
+            exit 1
+        fi
+        echo "==> rolling back to ${prev_from:0:7}"
+        git checkout --quiet --detach "$prev_from"
+        # Recorded before anything else can fail, so a second rollback can't
+        # bounce back onto the broken commit.
+        echo "$prev_from $prev_to rolled-back" > .deploy-previous
+    elif [ "$pull" = 1 ]; then
+        echo "==> git fetch"
+        git fetch --quiet --force --tags origin
+        if [ -n "$ref" ]; then
+            git checkout --quiet --detach "$ref"
+        else
+            git merge --ff-only --quiet origin/main
+        fi
+    fi
+    after="$(git rev-parse HEAD)"
+    echo "==> ${before:0:7} -> ${after:0:7}"
+
+    # Remember where we came from, so --rollback (and CI's rollback step) can
+    # undo this deploy if it fails from here on. A deploy that changed no code
+    # leaves the record alone: it has nothing of its own to undo.
+    local recorded=0
+    if [ "$rollback" = 0 ] && [ "$before" != "$after" ]; then
+        echo "$before $after pending" > .deploy-previous
+        recorded=1
+    fi
+
+    # The stamp drives the footer, CSS cache-buster and service worker cache.
+    echo "==> stamp version"
+    git rev-parse --short HEAD > src/VERSION
+
+    # Paths whose change means the image or service definitions need rebuilding.
+    local rebuild=$force_build
+    if [ "$before" != "$after" ] \
+        && ! git diff --quiet "$before" "$after" -- Dockerfile docker-compose.yml storyvoice apache; then
+        echo "==> Docker files changed since ${before:0:7}"
+        rebuild=1
+    fi
+
+    # --- 2. Containers --------------------------------------------------------
+    # src/ is bind-mounted, so unchanged images need no rebuild. Changes under
+    # storyvoice/ or apache/ are baked into images, so they count as Docker files.
+    if [ "$rebuild" = 1 ]; then
+        echo "==> docker compose up -d --build"
+        BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build --remove-orphans
+    else
+        echo "==> docker compose up -d"
+        docker compose up -d --remove-orphans
+    fi
+
+    # --- 3. Smoke test --------------------------------------------------------
+    # The host port is whatever compose published for web:80, so ask it.
+    local hostport url tries=0 healthy=0
+    hostport="$(docker compose port web 80)"
+    url="http://localhost:${hostport##*:}/"
+    while [ "$tries" -lt 5 ]; do
+        tries=$((tries + 1))
+        if curl -fsS -o /dev/null --max-time 15 "$url"; then
+            healthy=1
+            break
+        fi
+        sleep 3
+    done
+
+    if [ "$healthy" = 1 ]; then
+        if [ "$recorded" = 1 ]; then
+            echo "$before $after ok" > .deploy-previous
+        fi
+        echo "Deployed $(git rev-parse --short HEAD)."
+    else
+        echo "ERROR: health check $url failed" >&2
+        docker compose logs --tail 50 web >&2
+        echo "To roll back:  scripts/deploy.sh --rollback" >&2
+        exit 1
+    fi
+}
+
+# One line: bash resumes reading at a byte offset after main returns, and the
+# checkout may have rewritten this file, so nothing may follow on a new line.
+main "$@"; exit

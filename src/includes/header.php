@@ -4,7 +4,7 @@ require_once __DIR__ . '/icons.php';
 $current = basename($_SERVER['PHP_SELF']);
 $page = $PAGES[$current] ?? null;
 $fullTitle = !empty($page['title']) ? $page['title'] . ' · Random Tools' : 'Random Tools';
-$metaDesc = $page['description'] ?? 'A small collection of everyday tools: pickers, dice, passphrases and more. Everything runs in your browser.';
+$metaDesc = $page['description'] ?? 'A small collection of everyday tools: pickers, dice, passphrases and more. Almost everything runs in your browser.';
 // Deployed commit hash, written by scripts/deploy.sh. Locally, fall back to the CSS build time so edits still bust caches.
 $appVersion = trim((string) @file_get_contents(__DIR__ . '/../VERSION'))
     ?: 'dev-' . (@filemtime(__DIR__ . '/../assets/app.css') ?: 0);

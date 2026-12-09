@@ -8,4 +8,5 @@ $PAGES = [
     'dice.php'       => ['title' => 'Dice Roller',          'description' => 'Roll d4–d100, any count, with a flat modifier. Animated tumble and roll history.', 'subtitle' => 'Pick a die, set the count and modifier, roll.'],
     'coin.php'       => ['title' => 'Coin Flip',            'description' => 'Animated heads-or-tails flip with streak tracking and flip history.', 'subtitle' => 'Flip a coin. Streaks and history are saved locally.'],
     'meme.php'       => ['title' => 'Meme Builder',         'description' => 'Pick a template or upload a background, drag text onto it, download as PNG. Nothing is uploaded or stored.', 'subtitle' => 'Pick a template or upload your own image, drag text onto it, and download. Nothing is uploaded or stored — it all stays in your browser.'],
+    'storyvoice.php' => ['title' => 'Storyvoice',           'description' => 'Turn text into an MP3 narration with a choice of voices. Text is sent to the server to be narrated; audio is deleted after 24 hours.', 'subtitle' => 'Paste or import a story, pick a narrator, and download the MP3. Your text is sent to the server to be narrated, and MP3s are deleted after 24 hours.'],
 ];

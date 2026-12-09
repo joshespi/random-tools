@@ -1,6 +1,6 @@
 # Espi's Random Tools
 
-Small everyday tools. PHP + Tailwind, runs in Docker. Everything stays in your browser.
+Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in your browser (Storyvoice is the exception, see below).
 
 - **Weighted Picker** — Options with weights and day-of-week bonuses. Named sets saved to localStorage with import/export.
 - **Passphrase Generator** — Word-based passphrases from the 7,776-word EFF pool. Configurable count, delimiter, capitalisation, appended number/symbol.
@@ -9,6 +9,7 @@ Small everyday tools. PHP + Tailwind, runs in Docker. Everything stays in your b
 - **Dice Roller** — d4–d100, any count, flat modifier, animated rolls and history.
 - **Coin Flip** — Animated flip with streak tracking and history.
 - **Meme Builder** — Templates or your own image (upload, paste or drop), draggable text, PNG download.
+- **Storyvoice** — Paste text, pick a voice, get an MP3 narration (Piper TTS). The one tool that uses the server: your text is sent to it to be narrated, and the MP3s are deleted after 24 hours.
 
 The app is installable as a PWA and works offline once visited (service worker in `src/sw.js`).
 
@@ -22,15 +23,38 @@ Open [http://localhost:8083](http://localhost:8083). `src/` is volume-mounted �
 
 ## Deploy
 
-On the server, from the repo:
+CI checks every PR and push. A deploy runs automatically when the checks pass and either a `v*` tag is pushed on main or a PR labelled `deploy` is merged to main. Runner and server setup: [docs/deploy-runner.md](docs/deploy-runner.md).
+
+To deploy by hand, on the server, from the repo:
 
 ```bash
 scripts/deploy.sh            # git pull, stamp version, docker compose up -d
 scripts/deploy.sh --no-pull  # deploy what's checked out
 scripts/deploy.sh --rebuild  # force an image rebuild
+scripts/deploy.sh --rollback # undo a failed deploy that moved the code
+DEPLOY_REF=v1.2.0 scripts/deploy.sh  # deploy a tag or commit (detached checkout)
 ```
 
 The script writes the short commit hash to `src/VERSION` (gitignored). That hash is the app version: it's shown in the footer, busts the CSS cache, and is passed to the service worker (`/sw.js?v=<hash>`), so every deploy installs a fresh worker and cache. Without the file (local dev) the version is `dev-<app.css mtime>`.
+
+### Storyvoice
+
+Runs as a sidecar container (`storyvoice/`, Node + Piper) that only `web` can reach; Apache proxies `/storyvoice/api/` and `/storyvoice/audio/` to it. The first `docker compose up --build` downloads ~120 MB of voices.
+
+Limits are env vars (defaults shown). The per-IP count includes previews.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `SV_MAX_CHARS` | 20000 | Max characters per request |
+| `SV_PER_IP_PER_HOUR` | 5 | Requests per IP per hour |
+| `SV_GLOBAL_PER_HOUR` | 30 | Requests per hour, all visitors |
+| `SV_AUDIO_TTL_HOURS` | 24 | Hours before MP3s are deleted |
+| `SV_CPUS` | 2 | CPU cap for the storyvoice container |
+| `SV_MEM_LIMIT` | 1g | Memory cap for the storyvoice container |
+
+To tune, put overrides in a gitignored `.env` next to `docker-compose.yml` on the server, then `docker compose up -d` (no rebuild needed).
+
+If the public server sits behind another proxy or CDN (e.g. Cloudflare), Apache sees every visitor as one IP, so the per-IP limit acts like a global one. Configure `RemoteIPHeader` (mod_remoteip) to fix that.
 
 ## Styles
 
@@ -40,6 +64,8 @@ Tailwind is compiled to `src/assets/app.css`, which is committed so Docker needs
 npm install     # first time
 npm run build   # or: npm run watch
 ```
+
+CI fails if `app.css` wasn't rebuilt and committed.
 
 ## Structure
 
@@ -54,7 +80,7 @@ src/
 │   ├── footer.php
 │   └── words.php      # EFF large wordlist
 ├── index.php
-├── picker.php  passphrase.php  keygen.php  tip.php  dice.php  coin.php  meme.php
+├── picker.php  passphrase.php  keygen.php  tip.php  dice.php  coin.php  meme.php  storyvoice.php
 ├── sw.js              # service worker
 └── manifest.json
 ```

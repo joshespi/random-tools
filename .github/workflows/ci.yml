@@ -1,0 +1,135 @@
+name: CI
+
+# Checks run on every PR and push. A deploy happens only when the checks pass
+# AND one of these is true:
+#   - a v* tag was pushed (and that tag's commit is on main), or
+#   - a push to main came from a merged PR that carried the "deploy" label.
+#
+# Checks run on GitHub's runners, so PR code (including from forks) never
+# touches the homelab. Only the deploy job runs on the self-hosted runner, and
+# all it does is one SSH call to the server's restricted deploy-app script.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same PHP version as the Dockerfile.
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: none
+
+      # xargs exits non-zero if any php -l fails, which fails the step.
+      - name: Lint PHP
+        run: find src -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      # Node here only builds the Tailwind CSS and syntax-checks the sidecar.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # The built CSS (src/assets/app.css) is committed, so a stale build must
+      # fail CI instead of shipping old styles.
+      - name: Build assets
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Built CSS is up to date
+        run: |
+          if ! git diff --exit-code src/assets/app.css; then
+            echo "::error::src/assets/app.css is stale. Run 'npm run build' and commit the result."
+            exit 1
+          fi
+
+      - name: Check deploy script syntax
+        run: bash -n scripts/deploy.sh
+
+      - name: Check Storyvoice server syntax
+        run: node --check storyvoice/server.mjs
+
+  docker-build:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Builds every service in docker-compose.yml (web and the storyvoice sidecar).
+      - run: docker compose build
+
+  gate:
+    name: Should this deploy?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.decide.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main; not deploying."
+              exit 1
+            fi
+            echo "Deploying tag $GITHUB_REF_NAME"
+            echo "ref=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          labeled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[].labels[].name] | index("deploy") != null')
+          if [[ "$labeled" == true ]]; then
+            echo "Merged PR had the deploy label; deploying $GITHUB_SHA"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "No v* tag and no deploy label; skipping deploy."
+          fi
+
+  deploy:
+    name: Deploy to core-services
+    needs: [check, docker-build, gate]
+    if: needs.gate.outputs.ref != ''
+    runs-on: [self-hosted, homelab, random-tools]
+    environment: production
+    concurrency:
+      group: deploy-random-tools
+      cancel-in-progress: false
+    env:
+      REF: ${{ needs.gate.outputs.ref }}
+      DEPLOY_SSH: ssh -i /home/runner/.ssh/deploy -o BatchMode=yes joshe@192.168.86.42
+    steps:
+      # deploy-app on the server runs scripts/deploy.sh against $REF. There is
+      # no database here, so nothing to back up or migrate.
+      - name: Deploy
+        run: $DEPLOY_SSH "random-tools $REF"
+
+      # Code only: puts the checkout back on the commit before this deploy.
+      # deploy.sh refuses (and this step fails) when the deploy died before
+      # its checkout, since the live commit was never touched.
+      - name: Roll back to the previous version
+        if: failure()
+        run: $DEPLOY_SSH "random-tools rollback"
