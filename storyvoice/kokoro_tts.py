@@ -1,4 +1,7 @@
-"""Read a passage on stdin and write it as a mono 16-bit WAV with Kokoro.
+"""Read a passage on stdin and write it as mono 16-bit audio with Kokoro.
+
+--output PATH writes a WAV file; --output - streams raw little-endian s16le
+PCM at 24000 Hz to stdout instead (for piping into ffmpeg).
 
 Each sentence is synthesized on its own so a fixed silence (--pause) can be
 put after it, matching what Piper's --sentence_silence does for the Piper
@@ -45,8 +48,18 @@ def parse_args():
     parser.add_argument("--lang", required=True)
     parser.add_argument("--speed", type=float, required=True)
     parser.add_argument("--pause", type=float, required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--output", required=True, help="WAV path, or - for raw s16le PCM on stdout")
     return parser.parse_args()
+
+
+RAW_SAMPLE_RATE = 24000
+
+
+def to_pcm16(samples):
+    import numpy as np
+    # Same float-to-int16 mapping libsndfile uses for the WAV route, so both give identical samples.
+    scaled = np.floor(np.asarray(samples, dtype=np.float32) * np.float32(32768))
+    return np.clip(scaled, -32768, 32767).astype("<i2").tobytes()
 
 
 def fail(message):
@@ -61,10 +74,14 @@ def main():
     if not sentences:
         fail("no speakable text in input")
 
-    import numpy as np
     import onnxruntime as ort
-    import soundfile as sf
     from kokoro_onnx import Kokoro
+
+    raw = args.output == "-"
+    if raw:
+        # Keep stdout for PCM only: any stray print from a library goes to stderr.
+        pcm_out = sys.stdout.buffer
+        sys.stdout = sys.stderr
 
     # onnxruntime sizes its thread pool from the host's core count, not the
     # container's CPU quota. On a 2-CPU quota that oversubscribes and runs
@@ -75,6 +92,29 @@ def main():
     options.inter_op_num_threads = 1
     session = ort.InferenceSession(args.model, options, providers=["CPUExecutionProvider"])
     kokoro = Kokoro.from_session(session, args.voices)
+
+    if raw:
+        write_raw(kokoro, sentences, args, pcm_out)
+    else:
+        write_wav(kokoro, sentences, args)
+
+
+def write_raw(kokoro, sentences, args, pcm_out):
+    silence = bytes(int(round(args.pause * RAW_SAMPLE_RATE)) * 2)
+    for sentence in sentences:
+        samples, sample_rate = kokoro.create(
+            sentence, voice=args.voice, speed=args.speed, lang=args.lang
+        )
+        if sample_rate != RAW_SAMPLE_RATE:
+            fail(f"raw output expects {RAW_SAMPLE_RATE} Hz, engine gave {sample_rate}")
+        pcm_out.write(to_pcm16(samples))
+        pcm_out.write(silence)
+        pcm_out.flush()
+
+
+def write_wav(kokoro, sentences, args):
+    import numpy as np
+    import soundfile as sf
 
     # Stream each sentence to disk as it is made, so memory holds one sentence
     # rather than the whole narration. Write beside the target and rename, so
@@ -101,7 +141,6 @@ def main():
             out.close()
         if os.path.exists(temp_path):
             os.remove(temp_path)
-
 
 if __name__ == "__main__":
     # Turn SIGTERM into SystemExit so the cleanup above still runs.

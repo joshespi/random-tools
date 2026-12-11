@@ -1,0 +1,279 @@
+# Storyvoice spec
+
+Source of truth for what `src/storyvoice.php`, `storyvoice/server.mjs` and `storyvoice/kokoro_tts.py` do. If the code and this file disagree, fix one of them.
+
+## Overview
+
+Storyvoice turns pasted text into an MP3 narration. It is the one tool that sends data to the server. The page runs in the browser; the narration runs in a separate "sidecar" container (a helper service next to the web container) written in Node. The sidecar starts a text-to-speech engine and pipes its audio into `ffmpeg`, which encodes MP3.
+
+The sidecar is not reachable from outside. Apache in the web container proxies two paths to it: `/storyvoice/api/` and `/storyvoice/audio/` (`apache/storyvoice-proxy.conf`).
+
+## Behaviors
+
+### Writing and importing text
+
+- The user types or pastes a story and an optional chapter title (max 150 characters).
+- "Import .txt" loads a plain-text file of up to 400,000 bytes into the text box. If the title is empty, the file name (without `.txt`, cut to 150 characters) becomes the title. Larger files are rejected with a toast.
+- "Sample story" fills in a short sample text and title. If there is already text, it asks before replacing it.
+- The page shows word count and `characters / maxChars`, counting characters the same way the server does (an emoji counts as one). Over the limit, the count turns red and "Generate narration" is disabled. "Try the opening first" stays enabled, because the preview is short.
+- Both buttons are disabled while the text is blank, no voices loaded, or a job is running.
+
+### Drafts
+
+- The text and title are saved to `localStorage` under `storyvoice-draft`: about 0.5 s after typing stops, on "Save draft", after import or sample, and when the tab closes.
+- A saved draft is restored on load. Settings (voice, pace, pause) are not saved.
+- Drafts never leave the browser until the user starts a narration.
+
+### Narration settings
+
+| Setting | Control | Range | Default |
+| --- | --- | --- | --- |
+| Narrator | select | installed voices | first voice in the list |
+| Reading pace (speed) | slider, step 0.05 | 0.65 to 1.5 | 1 |
+| Pause between sentences | slider, step 0.1 | 0 to 2 seconds | 0.3 |
+
+### Voices
+
+The server lists a voice only if its model files exist in the image. Order is fixed:
+
+| id | Name | Description | Engine |
+| --- | --- | --- | --- |
+| `af_heart` | Heart | American English, natural, expressive | Kokoro |
+| `af_bella` | Bella | American English, warm | Kokoro |
+| `bf_emma` | Emma | British English, clear | Kokoro |
+| `am_michael` | Michael | American English, male, steady | Kokoro |
+| `bm_george` | George | British English, male, warm | Kokoro |
+| `en_US-lessac-medium` | Lessac | American English, medium quality | Piper |
+| `en_GB-alan-low` | Alan | British English, compact voice | Piper |
+
+- The default voice is the first installed one. Today that is Heart (Kokoro), which is slower than Piper (see Open questions).
+- A Piper voice whose `<id>.onnx.json` has no valid `audio.sample_rate` is not listed, and the server logs why.
+- If no voices are installed, the page shows "No voices available" and both buttons stay disabled.
+- Kokoro voices speak at a fixed 24000 Hz. Piper voices use the rate in their own `.onnx.json`.
+
+### Preview vs full narration
+
+- "Generate narration" sends the whole text.
+- "Try the opening first" sends only the opening of the text. If the text is longer than 500 characters, the page takes the first 500, cuts at the last `. `, `! ` or `? ` if that is past character 150, otherwise at the last space.
+- The server cannot tell the two apart. A preview is a normal request: it counts against the rate limits (unless cancelled) and takes the one job slot.
+- The result panel labels the audio "Opening sample" or "Full passage", with the voice name and "Deleted after N hours". The download file is named from the title (letters, digits, spaces and hyphens only; `story` if nothing is left), with `-sample` for previews, plus `.mp3`.
+
+### Progress, cancel and retry
+
+- After a start request succeeds (202), the page polls `GET /api/jobs/:id` every 1 second. A failed poll is retried after 2 seconds; the third failure in a row stops polling and shows an error toast.
+- While `state` is `running`, the page shows the `phase` text. `phase` is display-only; the page decides what to do from `state` alone.
+- `ready`: the audio player and "Download MP3" link appear.
+- `error`: an error toast shows the job's `error` message.
+- `cancelled`: no message.
+- "Cancel" sends `POST /api/cancel`. The status text becomes "Cancelling..." until the next poll shows `cancelled`.
+- Only one job runs at a time. If someone else is narrating, the start request fails with 409 and the page shows the message in a toast. The user retries by pressing the button again; there is no automatic retry or queue. On load, if `/api/status` says `busy`, the page shows the same message as a toast.
+- Loading `/api/status` is retried up to 4 more times (1, 2, 4, 8 s) on network errors and 5xx responses, because the sidecar can be briefly down during a deploy.
+
+### Pause per engine
+
+"Pause" is silence after each sentence. Both engines honor the same range, but find sentences differently.
+
+| Engine | How the pause is made |
+| --- | --- |
+| Piper | Piper's own `--sentence_silence <pause>`. Piper decides where sentences end. |
+| Kokoro | `kokoro_tts.py` splits the text into sentences itself, speaks each one separately, and adds `pause` seconds of silence after each one (including the last). |
+
+Kokoro sentence splitting rules:
+
+- A sentence ends at `.`, `!`, `?` or `…`, optionally followed by a closing quote or bracket (`"`, `'`, `”`, `’`, `)`, `]`), then whitespace.
+- A blank line (a line break, optional spaces, another line break) also ends a sentence. A single line break does not.
+- No split without whitespace after the punctuation ("3.14" stays together).
+- A piece ending in `Mr`, `Mrs`, `Ms`, `Dr`, `Prof`, `St`, `Mt`, `Jr`, `Sr`, `vs`, `e.g`, `i.e` or a single capital initial (`J.`) is joined to the next piece.
+- Pieces with no word characters (for example `...` or a dash) are dropped. Input with nothing speakable makes the engine exit with an error.
+
+Speed: Kokoro gets `--speed <speed>`; Piper gets `--length_scale <1/speed>` (a larger length scale is slower).
+
+## Inputs and outputs
+
+All endpoints are under the public prefix `/storyvoice` (set by `SV_PUBLIC_PREFIX`). Errors are JSON `{"error": "<message>"}`. Every JSON response sends `Cache-Control: no-store`.
+
+### Endpoints
+
+| Method and path | Purpose | Success |
+| --- | --- | --- |
+| `GET /api/status` | Voices and limits | 200 |
+| `POST /api/generate` | Start a narration | 202 |
+| `GET /api/jobs/:id` | Poll a narration | 200 |
+| `POST /api/cancel` | Cancel the running narration | 200 |
+| `GET /audio/<job id>.mp3` | Download the MP3 | 200 |
+
+### `GET /api/status`
+
+```json
+{
+  "voices": [{"id": "af_heart", "name": "Heart", "description": "American English · natural, expressive"}],
+  "busy": false,
+  "maxChars": 20000,
+  "ttlHours": 24
+}
+```
+
+`voices` has exactly `id`, `name`, `description`; the engine and sample rate are not exposed. `busy` is true while a job is running.
+
+### `POST /api/generate`
+
+Request (JSON):
+
+```json
+{"text": "...", "voice": "af_heart", "speed": 1, "pause": 0.3, "title": "Chapter 1"}
+```
+
+| Field | Rule |
+| --- | --- |
+| `text` | String, not blank after trimming, at most `maxChars` characters (Unicode code points, so an emoji counts as one) |
+| `voice` | Must be the id of an installed voice |
+| `speed` | Finite number, 0.65 to 1.5 |
+| `pause` | Finite number, 0 to 2 (seconds) |
+| `title` | String (may be empty), at most 150 characters. Empty becomes "Untitled chapter" |
+
+Response `202`: `{"id": "<uuid>"}`.
+
+The checks run in this order: Host, Origin, content type, body size, JSON parse, busy, field validation, rate limits. So a busy server answers 409 even for an invalid body, and a request that fails validation does not count against the rate limits.
+
+### `GET /api/jobs/:id`
+
+```json
+{"id": "<uuid>", "state": "running", "phase": "Speaking your story", "title": "Chapter 1"}
+```
+
+(`error` and `url` are omitted from the JSON while unset.)
+
+| `state` | Meaning | Also set |
+| --- | --- | --- |
+| `running` | Generating | `phase` |
+| `ready` | MP3 is available | `url`: `/storyvoice/audio/<id>.mp3` |
+| `error` | Failed | `error`: message |
+| `cancelled` | Stopped by `POST /api/cancel` | `error`: "Generation cancelled." (the page shows no message for it) |
+
+- `phase` is human-readable text for display. Clients must not branch on it. Today it is "Starting", then "Speaking your story".
+- There is no `status` field.
+- Jobs live in memory only. A server restart forgets them (404). At most 100 jobs are remembered; the oldest is dropped first.
+- A `ready` job is forgotten when the cleanup sweep deletes its MP3. An `error` or `cancelled` job is forgotten by the sweep once `SV_AUDIO_TTL_HOURS` have passed since it finished.
+
+### `POST /api/cancel`
+
+Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start is then given back to the rate limits.
+
+### `GET /audio/<id>.mp3`
+
+- Only names matching `<36 hex-and-dash characters>.mp3` are served; anything else is the generic 404.
+- Headers: `Content-Type: audio/mpeg`, `Content-Length`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
+- A missing or expired file gives 404 "The requested file was not found."
+
+### Errors
+
+| Status | Message | When |
+| --- | --- | --- |
+| 400 | Invalid request. | Body is not valid JSON |
+| 400 | Check the text and narration settings. Maximum: N characters. | Any field rule above fails |
+| 403 | (empty body) | Host header not in the allowlist |
+| 403 | Please open Storyvoice from its own page. | POST with a missing or mismatched Origin (CSRF check) |
+| 404 | Narration not found. The app may have restarted. | Unknown job id |
+| 404 | The requested file was not found. | Missing MP3 |
+| 404 | Not found | Any other path |
+| 409 | Someone else is narrating right now. Please try again in a minute or two. | A job is already running |
+| 413 | This passage is too large. | Raw body over the cap |
+| 415 | JSON required. | `Content-Type` is not `application/json` |
+| 429 | You've reached the limit of N narration(s) per hour. Try again in about M minute(s). | Per-IP limit |
+| 429 | Storyvoice is very busy right now. Try again in about M minute(s). | Global limit |
+| 500 | The app could not complete this request. | Unexpected failure |
+
+A job that fails after it started reports `state: "error"` with a message such as "Audio engine failed (1)." or "MP3 encoder failed (1)." (the program's exit code; its error output is discarded because it can echo story text), or "Narration took too long and was stopped. Try a shorter passage."
+
+### MP3 format
+
+- Mono, MP3 via `libmp3lame` at quality `-q:a 2` (variable bit rate, roughly 170-210 kbit/s).
+- Sample rate follows the voice: 24000 Hz for Kokoro, the voice's own rate for Piper.
+- One MP3 per job, written to the audio directory as `<job id>.mp3`. A failed or cancelled job leaves no MP3.
+
+### Generation pipeline
+
+- The engine reads the text on stdin and writes raw PCM to stdout. PCM (pulse-code modulation) is uncompressed audio: here, signed 16-bit little-endian samples, one channel, with no file header.
+- Piper runs as `python -m piper --output_raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
+- The PCM is piped straight into `ffmpeg` (`-f s16le -ar <rate> -ac 1`), which writes the MP3. There is no temporary WAV file. The one phase is "Speaking your story".
+- If either program fails, the other is stopped. The first to fail on its own is reported as the cause.
+- `kokoro_tts.py` can still write a WAV file with `--output <path>`; the server does not use it.
+
+## Constraints
+
+### Environment variables
+
+Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` through; the others are set in the Dockerfile or are for tests.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SV_MAX_CHARS` | 20000 | Max characters of text per request, counted in Unicode code points (an emoji is one). Also sets the raw body cap: `max(450000, SV_MAX_CHARS * 12 + 10000)` characters (JSON `\uXXXX` escapes can grow a character up to 12 times, since an emoji takes two) |
+| `SV_PER_IP_PER_HOUR` | 5 | Starts per IP per rolling hour (previews count) |
+| `SV_GLOBAL_PER_HOUR` | 30 | Starts per rolling hour, all visitors |
+| `SV_AUDIO_TTL_HOURS` | 24 | Hours before an MP3 is deleted, and before a failed or cancelled job is forgotten |
+| `SV_CPUS` | 2 | Compose only. CPU cap for the sidecar container; also becomes `OMP_NUM_THREADS` |
+| `SV_MEM_LIMIT` | 3g | Compose only. Memory cap for the sidecar container |
+| `OMP_NUM_THREADS` | 2 | Kokoro's thread count (set from `SV_CPUS` by compose; Dockerfile default 2) |
+| `SV_ALLOWED_HOSTS` | `storyvoice:43188,127.0.0.1:43188,localhost:43188` | Comma-separated Host header allowlist |
+| `SV_PUBLIC_PREFIX` | `/storyvoice` | Path prefix put in job URLs |
+| `SV_AUDIO_DIR` | `<app dir>/audio` | Where MP3s are written (mainly tests; compose mounts a volume at `/app/audio`) |
+| `SV_VOICES_DIR` | `<app dir>/voices` | Where voice models are read (mainly tests) |
+| `FFMPEG_BIN` | `ffmpeg` | Encoder program (mainly tests) |
+| `PYTHON_BIN` | `python3` (Dockerfile: `/opt/tts/bin/python`) | Python used for Piper and Kokoro (mainly tests) |
+| `HOST` | `127.0.0.1` (Dockerfile: `0.0.0.0`) | Address the server listens on |
+| `PORT` | 43187 (Dockerfile: 43188) | Port the server listens on |
+
+A numeric variable that is missing, not a number, or not above 0 falls back to its default.
+
+### Limits and timing
+
+| Limit | Value |
+| --- | --- |
+| Jobs at once | 1 (409 for any other start request, including from the same user) |
+| Per-IP and global rate limits | Rolling one-hour windows, kept in memory, reset when the server restarts |
+| Job timeout | 20 minutes; both programs are killed |
+| MP3 retention | `SV_AUDIO_TTL_HOURS`, measured from the file's last write; a sweep runs at start and every 15 minutes, so a file can live up to 15 minutes longer |
+| Failed job retention | `error` and `cancelled` jobs: `SV_AUDIO_TTL_HOURS` after the job finished, by the same sweep |
+| Proxy timeout | Apache `ProxyTimeout 30` seconds per request (polling and the start request are short, so this is not the job timeout) |
+| Title length | 150 characters |
+| Speed / pause | 0.65 to 1.5 / 0 to 2 s |
+
+- The client IP is the last entry of `X-Forwarded-For` (the one Apache added), else the socket address. Behind another proxy or CDN, every visitor can look like one IP unless Apache uses `RemoteIPHeader` (see README).
+- A cancelled job does not count against the rate limits: when it reaches `cancelled`, its one start is removed from both the per-IP and global windows. Failed and finished jobs still count.
+
+### Security guards
+
+- Host allowlist: requests with an unknown `Host` get 403. This blocks DNS rebinding (a trick where an attacker's domain is pointed at an internal address).
+- CSRF (cross-site request forgery: another site making the browser send a request on the user's behalf): every POST needs an `Origin` whose host equals the host the browser used. Apache appends the real host to `X-Forwarded-Host`; only the last entry is trusted.
+- POST bodies must be JSON, and are read only up to the raw cap.
+- Audio file names are matched against a strict pattern, so paths like `/audio/../` never reach the file system.
+- The container runs as a non-root user with all capabilities dropped and `no-new-privileges`.
+
+### Memory and CPU budget
+
+- The container is capped at `SV_CPUS` CPUs (default 2) and `SV_MEM_LIMIT` (default 3g), so a long narration cannot starve the web container.
+- Kokoro's thread count must match the CPU cap. Without that, the engine sizes itself from the host's cores and runs several times slower under the cap.
+- Audio is streamed, so memory does not grow with narration length. A 20,000-character Kokoro narration peaked around 820 MB before streaming was added; it has not yet been re-measured.
+
+### Privacy
+
+- The text, title, voice and settings are sent to the server only when the user starts a narration. Drafts stay in the browser.
+- The server keeps the text in memory only while the job runs. It does not store text on disk and the code does not log it. The engine's and encoder's error output is discarded, not logged or shown, because it can echo the text.
+- MP3s are deleted after `SV_AUDIO_TTL_HOURS`. Job records and rate-limit counters are in memory only; failed and cancelled job records are also dropped after `SV_AUDIO_TTL_HOURS`.
+- The page tells users: "Your text is sent to the server to be narrated. Generated MP3s are deleted after N hours."
+- Nothing else is kept. Whether these are commitments is an open question.
+
+## Out of scope
+
+- Accounts, sign-in, and a persistent library of narrations.
+- Non-English voices.
+- Streaming playback (the MP3 plays only after the job is `ready`).
+- Queueing jobs, or running more than one at a time.
+- Saving settings or voice choice between visits.
+
+## Open questions (owner)
+
+- Which voice should be the default? Today it is the first installed one (Kokoro "Heart"), which is slower than Piper.
+- What is the longest narration that must finish inside the 20-minute timeout on the production CPU cap? (A measurement of Kokoro memory and wall time on the production host is still pending.)
+- Are the privacy promises (no logging of text, TTL deletion) commitments or best effort?
+- Should more languages or voices be in scope?

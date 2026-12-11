@@ -21,7 +21,7 @@ services:
     volumes: [storyvoice-audio:/app/audio]
     # Keeps a long narration from starving web on the same host.
     cpus: ${SV_CPUS:-2}
-    mem_limit: ${SV_MEM_LIMIT:-3g}
+    mem_limit: ${SV_MEM_LIMIT:-1536m}
     restart: unless-stopped
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]

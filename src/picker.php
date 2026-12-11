@@ -111,13 +111,12 @@ include 'includes/header.php';
     </div>
 </div>
 
+<script src="/assets/picker-core.js?v=<?= htmlspecialchars($appVersion) ?>"></script>
 <script>
-const STORAGE_KEY = 'randomizer_picker_v1';
+const STORAGE_KEY = 'randomizer_picker_v2';
+const LEGACY_KEY  = 'randomizer_picker_v1'; // read only, never written, so reverting the code still finds the old data
 const DAY_NAMES   = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const TODAY       = new Date().getDay();
-const DAY_MS      = 86400000;
-const CSV_DEFAULT_WEIGHT = 100;
-const EARTH_MILES = 3958.8;
 const COORDS_HINT = 'Enter two numbers like "40.2338, -111.6585".';
 const DETAILS_ICON = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3.5a.5.5 0 0 1 .5-.5h2.55a2 2 0 0 1 3.9 0h4.55a.5.5 0 0 1 0 1H8.95a2 2 0 0 1-3.9 0H2.5a.5.5 0 0 1-.5-.5zm0 9a.5.5 0 0 1 .5-.5h6.55a2 2 0 0 1 3.9 0h.55a.5.5 0 0 1 0 1h-.55a2 2 0 0 1-3.9 0H2.5a.5.5 0 0 1-.5-.5zM7 2.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm4 9a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg>`;
 
@@ -126,227 +125,107 @@ const expandedRows = new Set();
 // Browser geolocation result; deliberately never persisted.
 let myLocation = null;
 
-function defaultSettings() {
-    return {
-        decay:    { on: false, strength: 0.6, halfLifeDays: 3 },
-        distance: { on: false, halfMiles: 3, origin: 'me' },
-        origins:  [],
-    };
-}
-
 function defaultState() {
-    return {
-        sets: {
-            'Lunch': [
-                { name: "Freddy's",       weight: 1 },
-                { name: 'JJs',            weight: 3 },
-                { name: 'Mosidas',        weight: 1 },
-                { name: 'Thai',           weight: 2 },
-                { name: 'Great Steak',    weight: 3 },
-                { name: 'Mcdonalds',      weight: 1 },
-                { name: 'Taco Bell',      weight: 2 },
-                { name: 'KFC',            weight: 1 },
-                { name: 'Arbys',          weight: 1 },
-                { name: 'Cafe Rio',       weight: 1 },
-                { name: 'Little Ceasers', weight: 1 },
-                { name: 'Betos',          weight: 1 },
-                { name: "Cane's",         weight: 1 },
-                { name: 'Burger King',    weight: 1 },
-                { name: "Wendy's",        weight: 1 },
-            ]
-        },
-        settings: { 'Lunch': defaultSettings() },
-        current: 'Lunch',
-        history: []
-    };
+    const lunch = makeSet('Lunch', [
+        { name: "Freddy's",       weight: 1 },
+        { name: 'JJs',            weight: 3 },
+        { name: 'Mosidas',        weight: 1 },
+        { name: 'Thai',           weight: 2 },
+        { name: 'Great Steak',    weight: 3 },
+        { name: 'Mcdonalds',      weight: 1 },
+        { name: 'Taco Bell',      weight: 2 },
+        { name: 'KFC',            weight: 1 },
+        { name: 'Arbys',          weight: 1 },
+        { name: 'Cafe Rio',       weight: 1 },
+        { name: 'Little Ceasers', weight: 1 },
+        { name: 'Betos',          weight: 1 },
+        { name: "Cane's",         weight: 1 },
+        { name: 'Burger King',    weight: 1 },
+        { name: "Wendy's",        weight: 1 },
+    ]);
+    return { version: 2, sets: { [lunch.id]: lunch }, current: lunch.id, history: [], avoidLast: false };
 }
 
 function saveState() {
     saveJSON(STORAGE_KEY, state);
 }
 
-let state = loadJSON(STORAGE_KEY, p => p && p.sets, defaultState);
-if (!Array.isArray(state.history)) state.history = [];
-state.settings = Object.fromEntries(Object.keys(state.sets).map(name =>
-    [name, normalizeSettings(state.settings && state.settings[name])]));
-
-function toNum(v, fallback, min, max) {
-    const n = Number(v);
-    if (v === '' || v === null || !Number.isFinite(n)) return fallback;
-    return Math.min(max, Math.max(min, n));
+function loadState() {
+    const stored = normalizeState(loadJSON(STORAGE_KEY, p => p && p.sets, () => null));
+    if (stored) return stored;
+    const migrated = normalizeState(migrateV1State(loadJSON(LEGACY_KEY, p => p && p.sets, () => null)));
+    if (!migrated) return defaultState();
+    saveJSON(STORAGE_KEY, migrated);
+    return migrated;
 }
 
-// Number(null) and Number('') are 0, which would place a blank coordinate at 0,0.
-function toCoord(v) {
-    return v === null || v === undefined || v === '' ? NaN : Number(v);
+let state = loadState();
+
+function currentSet() {
+    return state.sets[state.current];
 }
 
-function isLatLng(lat, lng) {
-    return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
-}
-
-function hasCoords(o) {
-    return !!o && isLatLng(o.lat, o.lng);
-}
-
-// Accepts "40.2338, -111.6585" (Google Maps right-click copy). Returns {lat, lng}, null for blank, undefined if invalid.
-function parseLatLng(text) {
-    const str = String(text || '').trim();
-    if (!str) return null;
-    const nums = str.match(/-?\d+(?:\.\d+)?/g);
-    if (!nums || nums.length !== 2) return undefined;
-    const lat = Number(nums[0]), lng = Number(nums[1]);
-    return isLatLng(lat, lng) ? { lat, lng } : undefined;
-}
-
-function formatLatLng(o) {
-    return hasCoords(o) ? `${o.lat}, ${o.lng}` : '';
-}
-
-function normalizeSettings(raw) {
-    const d = defaultSettings();
-    const s = (raw && typeof raw === 'object') ? raw : {};
-    const decay = (s.decay && typeof s.decay === 'object') ? s.decay : {};
-    const dist  = (s.distance && typeof s.distance === 'object') ? s.distance : {};
-    const origin = typeof dist.origin === 'string' && /^(me|origin:\d+|opt:.+)$/s.test(dist.origin)
-        ? dist.origin : d.distance.origin;
-    return {
-        decay: {
-            on:           !!decay.on,
-            strength:     toNum(decay.strength, d.decay.strength, 0, 1),
-            halfLifeDays: toNum(decay.halfLifeDays, d.decay.halfLifeDays, 0.1, 365),
-        },
-        distance: {
-            on:        !!dist.on,
-            halfMiles: toNum(dist.halfMiles, d.distance.halfMiles, 0.1, 1000),
-            origin,
-        },
-        origins: (Array.isArray(s.origins) ? s.origins : [])
-            .map(o => ({ name: String((o && o.name) || '').trim(), lat: toCoord(o && o.lat), lng: toCoord(o && o.lng) }))
-            .filter(o => o.name && isLatLng(o.lat, o.lng)),
-    };
-}
-
-function settingsFor(setName) {
-    return state.settings[setName];
-}
-
-function haversineMiles(a, b) {
-    const rad = x => x * Math.PI / 180;
-    const dLat = rad(b.lat - a.lat);
-    const dLng = rad(b.lng - a.lng);
-    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
-    return 2 * EARTH_MILES * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
-function resolveOrigin(setName) {
-    const s = settingsFor(setName);
-    const origin = s.distance.origin;
+function resolveOrigin(setId) {
+    const set = state.sets[setId];
+    const origin = set.settings.distance.origin;
     if (origin === 'me') return myLocation;
-    let o = null;
-    if (origin.startsWith('origin:')) o = s.origins[parseInt(origin.slice(7), 10)];
-    else if (origin.startsWith('opt:')) o = (state.sets[setName] || []).find(x => x.name === origin.slice(4));
-    return hasCoords(o) ? o : null;
+    let loc = null;
+    if (origin.startsWith('origin:')) loc = set.settings.origins.find(o => o.id === origin.slice(7))?.location;
+    else if (origin.startsWith('opt:')) loc = set.options.find(o => o.id === origin.slice(4))?.location;
+    return hasCoords(loc) ? loc : null;
 }
 
-function decayFactor(optName, setName, decay) {
-    const now = Date.now();
-    const maxDays = decay.halfLifeDays * 5;
-    let factor = 1;
-    for (const h of state.history) {
-        if (h.set !== setName || h.pick !== optName) continue;
-        const daysAgo = Math.max(0, (now - Number(h.ts)) / DAY_MS);
-        if (!Number.isFinite(daysAgo) || daysAgo > maxDays) continue;
-        factor *= 1 - decay.strength * 0.5 ** (daysAgo / decay.halfLifeDays);
-    }
-    return factor;
+function weightBreakdown(opt, setId = state.current) {
+    const s = state.sets[setId].settings;
+    return weightBreakdownFor(opt, s, {
+        history: state.history,
+        setId,
+        now: Date.now(),
+        weekday: TODAY,
+        origin: s.distance.on && hasCoords(opt.location) ? resolveOrigin(setId) : null,
+    });
 }
 
-function weightBreakdown(opt, setName = state.current) {
-    const s    = settingsFor(setName);
-    const base = Number(opt.weight) || 0;
-    const day  = Number((opt.days || {})[TODAY] || 0);
-    const b = { base, day, decay: 1, distance: 1, miles: null, decayOn: s.decay.on, distanceOn: s.distance.on };
-    if (s.decay.on) b.decay = decayFactor(opt.name, setName, s.decay);
-    if (s.distance.on && hasCoords(opt)) {
-        const origin = resolveOrigin(setName);
-        if (origin) {
-            b.miles = haversineMiles(origin, opt);
-            b.distance = 0.5 ** (b.miles / s.distance.halfMiles);
-        }
-    }
-    // Base weight 0 means disabled, so a day bonus can't revive it.
-    b.eff = base > 0 ? Math.max(0, base + day) * b.decay * b.distance : 0;
-    return b;
-}
-
-function round2(n) {
-    return Math.round(n * 100) / 100;
-}
-
-function breakdownTitle(b) {
-    if (b.base <= 0) return 'Weight 0: skipped';
-    let t = `Base ${b.base}`;
-    if (b.day) t += ` ${b.day > 0 ? '+' : '-'} day ${Math.abs(b.day)}`;
-    if (b.decayOn) t += ` × decay ${b.decay.toFixed(2)}`;
-    if (b.distanceOn) {
-        t += b.miles === null
-            ? ' × distance 1 (no location or origin)'
-            : ` × distance ${b.distance.toFixed(2)} (${b.miles.toFixed(1)} mi)`;
-    }
-    return t + ` = ${round2(b.eff)}`;
-}
-
-function buildPairs(options, excludeName = null) {
+function buildPairs(options, excludeId = null) {
     const pairs = [];
     let total = 0;
     for (const o of options) {
-        if (o.name === excludeName) continue;
+        if (excludeId !== null && o.id === excludeId) continue;
         const w = weightBreakdown(o).eff;
         if (w > 0) { pairs.push([o, w]); total += w; }
     }
     return { pairs, total };
 }
 
-function weightedPick(pairs, total) {
-    if (total <= 0) return null;
-    let r = Math.random() * total;
-    for (const pair of pairs) {
-        r -= pair[1];
-        if (r <= 0) return pair;
-    }
-    return pairs[pairs.length - 1];
-}
-
 function renderSetSelect() {
     const sel = document.getElementById('setSelect');
     sel.innerHTML = '';
-    Object.keys(state.sets).forEach(name => {
+    Object.values(state.sets).forEach(set => {
         const opt = document.createElement('option');
-        opt.value = name;
-        opt.textContent = name;
-        if (name === state.current) opt.selected = true;
+        opt.value = set.id;
+        opt.textContent = set.name;
+        if (set.id === state.current) opt.selected = true;
         sel.appendChild(opt);
     });
 }
 
 function renderOriginOptions(s) {
-    const options = (state.sets[state.current] || []).filter(hasCoords);
+    const options = currentSet().options.filter(o => hasCoords(o.location));
     const cur = s.distance.origin;
     const opt = (value, label) =>
         `<option value="${escHtml(value)}" ${value === cur ? 'selected' : ''}>${escHtml(label)}</option>`;
     let html = opt('me', myLocation ? 'My location' : 'My location (not located)');
     const known = ['me'];
     if (s.origins.length) {
-        html += '<optgroup label="Saved origins">' + s.origins.map((o, i) => {
-            known.push('origin:' + i);
-            return opt('origin:' + i, o.name);
+        html += '<optgroup label="Saved origins">' + s.origins.map(o => {
+            known.push('origin:' + o.id);
+            return opt('origin:' + o.id, o.name);
         }).join('') + '</optgroup>';
     }
     if (options.length) {
         html += '<optgroup label="Options">' + options.map(o => {
-            known.push('opt:' + o.name);
-            return opt('opt:' + o.name, o.name);
+            known.push('opt:' + o.id);
+            return opt('opt:' + o.id, o.name);
         }).join('') + '</optgroup>';
     }
     if (!known.includes(cur)) html += opt(cur, '(missing origin)');
@@ -354,7 +233,7 @@ function renderOriginOptions(s) {
 }
 
 function renderSettings() {
-    const s = settingsFor(state.current);
+    const s = currentSet().settings;
     const flags = [s.decay.on && 'decay', s.distance.on && 'distance'].filter(Boolean);
     document.getElementById('settingsSummary').textContent = flags.length ? '· ' + flags.join(', ') + ' on' : '';
 
@@ -404,7 +283,7 @@ function renderSettings() {
             ${s.origins.map((o, i) => `
                 <div class="flex items-center gap-2 text-xs">
                     <span class="flex-1 min-w-0 text-ink-dim">${escHtml(o.name)}</span>
-                    <span class="font-mono text-subtle">${escHtml(formatLatLng(o))}</span>
+                    <span class="font-mono text-subtle">${escHtml(formatLatLng(o.location))}</span>
                     <button onclick="removeOrigin(${i})" aria-label="Remove origin ${escHtml(o.name)}"
                             class="w-7 h-7 flex items-center justify-center text-subtle hover:text-red-500 rounded transition-colors">&#x2715;</button>
                 </div>`).join('')}
@@ -420,7 +299,7 @@ function renderSettings() {
 
 function renderOptions() {
     const list = document.getElementById('optionList');
-    const options = state.sets[state.current] || [];
+    const options = currentSet().options;
 
     if (options.length === 0) {
         list.innerHTML = '<div class="px-4 py-4 text-subtle text-sm">No options yet — add one below.</div>';
@@ -435,9 +314,9 @@ function renderOptions() {
         const eff  = b.eff;
         const pct  = total > 0 ? Math.round((eff / total) * 100) : 0;
         const days = opt.days || {};
-        const hasDetails = Object.values(days).some(v => Number(v) !== 0) || hasCoords(opt) || !!opt.area;
+        const hasDetails = Object.values(days).some(v => Number(v) !== 0) || hasCoords(opt.location) || !!opt.area;
         const expanded = expandedRows.has(opt);
-        const noLoc = b.distanceOn && !hasCoords(opt);
+        const noLoc = b.distanceOn && !hasCoords(opt.location);
 
         return `<div>
             <div class="flex items-center gap-2 px-4 py-2.5 hover:bg-raised/30 transition-colors">
@@ -466,7 +345,7 @@ function renderOptions() {
                 <p class="text-xs text-subtle font-mono">Bonus added to base weight each day. Negative reduces chance; effective 0 or less = skipped today. Weight 0 = always skipped.</p>
                 <div class="flex flex-wrap items-center gap-2">
                     <input type="text" placeholder="lat, lng" aria-label="Lat, lng"
-                           value="${escHtml(formatLatLng(opt))}"
+                           value="${escHtml(formatLatLng(opt.location))}"
                            onchange="updateOptionCoords(${i}, this.value)"
                            class="flex-1 min-w-0 field rounded px-2 py-1 text-xs text-ink-soft font-mono">
                     <input type="text" placeholder="Area" aria-label="Area"
@@ -506,7 +385,7 @@ function renderHistory() {
     renderCappedList(document.getElementById('historyList'), state.history, 30, h => `
         <div class="flex items-center gap-2 px-4 py-2.5">
             <span class="flex-1 text-sm text-ink-dim">${escHtml(h.pick)}</span>
-            <span class="text-xs text-subtle">${escHtml(h.set)}</span>
+            <span class="text-xs text-subtle">${escHtml(state.sets[h.setId]?.name ?? h.set ?? '')}</span>
             <span class="text-xs text-subtle font-mono">${formatWhen(h.ts)}</span>
         </div>
     `, '<div class="px-4 py-3 text-subtle text-sm">No picks yet</div>');
@@ -525,13 +404,13 @@ function renderWeights() {
 }
 
 function toggleDetails(i) {
-    const opt = state.sets[state.current][i];
+    const opt = currentSet().options[i];
     if (!expandedRows.delete(opt)) expandedRows.add(opt);
     renderOptions();
 }
 
 function updateDayWeight(i, day, value) {
-    const opt = state.sets[state.current][i];
+    const opt = currentSet().options[i];
     if (!opt.days) opt.days = {};
     const v = parseInt(value, 10) || 0;
     if (v === 0) {
@@ -543,22 +422,17 @@ function updateDayWeight(i, day, value) {
     renderOptions();
 }
 
-function parseWeight(value) {
-    const n = parseInt(value, 10);
-    return Number.isFinite(n) ? Math.max(0, n) : 1;
-}
-
 function updateOptionCoords(i, value) {
-    const opt = state.sets[state.current][i];
+    const opt = currentSet().options[i];
     const c = parseLatLng(value);
     if (c === undefined) { showToast(COORDS_HINT, 'error'); renderOptions(); return; }
-    if (c) { opt.lat = c.lat; opt.lng = c.lng; } else { delete opt.lat; delete opt.lng; }
+    if (c) opt.location = c; else delete opt.location;
     saveState();
     renderWeights();
 }
 
 function updateOptionArea(i, value) {
-    const opt = state.sets[state.current][i];
+    const opt = currentSet().options[i];
     const area = value.trim();
     if (area) opt.area = area; else delete opt.area;
     saveState();
@@ -571,7 +445,7 @@ function addOption() {
     const name   = nameEl.value.trim();
     const weight = parseWeight(weightEl.value);
     if (!name) { nameEl.focus(); return; }
-    state.sets[state.current].push({ name, weight });
+    currentSet().options.push({ id: newId(), name, weight, days: {} });
     saveState();
     nameEl.value = '';
     weightEl.value = '1';
@@ -589,30 +463,25 @@ document.getElementById('newName').addEventListener('keydown', e => {
 });
 
 function removeOption(i) {
-    expandedRows.delete(state.sets[state.current][i]);
-    state.sets[state.current].splice(i, 1);
+    expandedRows.delete(currentSet().options[i]);
+    currentSet().options.splice(i, 1);
     saveState();
     renderWeights();
 }
 
 function updateOption(i, field, value) {
-    const opt = state.sets[state.current][i];
+    const opt = currentSet().options[i];
     if (field === 'weight') {
         opt.weight = parseWeight(value);
     } else {
         const trimmed = value.trim();
         if (trimmed && trimmed !== opt.name) {
-            if (state.sets[state.current].some(o => o !== opt && o.name === trimmed)) {
+            if (currentSet().options.some(o => o !== opt && o.name === trimmed)) {
                 showToast('Another option already has that name.', 'error');
                 renderOptions();
                 return;
             }
-            const old = opt.name;
             opt.name = trimmed;
-            // Carry decay history and an "opt:" origin over to the new name.
-            state.history.forEach(h => { if (h.set === state.current && h.pick === old) h.pick = trimmed; });
-            const s = settingsFor(state.current);
-            if (s.distance.origin === 'opt:' + old) s.distance.origin = 'opt:' + trimmed;
         }
     }
     saveState();
@@ -620,7 +489,7 @@ function updateOption(i, field, value) {
 }
 
 function updateSettings(fn) {
-    fn(settingsFor(state.current));
+    fn(currentSet().settings);
     saveState();
     renderWeights();
 }
@@ -653,18 +522,13 @@ function addOrigin() {
     if (!name) { nameEl.focus(); return; }
     if (!c) { showToast(COORDS_HINT, 'error'); coordsEl.focus(); return; }
     nameEl.value = coordsEl.value = '';
-    updateSettings(s => { s.origins.push({ name, lat: c.lat, lng: c.lng }); });
+    updateSettings(s => { s.origins.push({ id: newId(), name, location: c }); });
 }
 
 function removeOrigin(i) {
     updateSettings(s => {
-        s.origins.splice(i, 1);
-        const m = /^origin:(\d+)$/.exec(s.distance.origin);
-        if (m) {
-            const j = parseInt(m[1], 10);
-            if (j === i) s.distance.origin = 'me';
-            else if (j > i) s.distance.origin = 'origin:' + (j - 1);
-        }
+        const [removed] = s.origins.splice(i, 1);
+        if (removed && s.distance.origin === 'origin:' + removed.id) s.distance.origin = 'me';
     });
 }
 
@@ -676,7 +540,7 @@ document.getElementById('setSelect').addEventListener('change', function () {
 });
 
 function isNameTaken(name) {
-    return Object.prototype.hasOwnProperty.call(state.sets, name);
+    return Object.values(state.sets).some(set => set.name === name);
 }
 
 async function promptNewSet() {
@@ -684,27 +548,21 @@ async function promptNewSet() {
     if (!name || !name.trim()) return;
     const trimmed = name.trim();
     if (isNameTaken(trimmed)) { showToast('A set with that name already exists.', 'error'); return; }
-    state.sets[trimmed] = [];
-    state.settings[trimmed] = defaultSettings();
-    state.current = trimmed;
+    const set = makeSet(trimmed);
+    state.sets[set.id] = set;
+    state.current = set.id;
     expandedRows.clear();
     saveState();
     render();
 }
 
 async function renameCurrentSet() {
-    const name = await promptText('Rename set to:', state.current);
-    if (!name || !name.trim() || name.trim() === state.current) return;
+    const set = currentSet();
+    const name = await promptText('Rename set to:', set.name);
+    if (!name || !name.trim() || name.trim() === set.name) return;
     const trimmed = name.trim();
     if (isNameTaken(trimmed)) { showToast('A set with that name already exists.', 'error'); return; }
-    const old = state.current;
-    state.sets[trimmed] = state.sets[old];
-    state.settings[trimmed] = settingsFor(old);
-    delete state.sets[old];
-    delete state.settings[old];
-    // History is keyed by set name, so move it too or decay and "don't repeat" reset.
-    state.history.forEach(h => { if (h.set === old) h.set = trimmed; });
-    state.current = trimmed;
+    set.name = trimmed;
     saveState();
     render();
 }
@@ -712,25 +570,24 @@ async function renameCurrentSet() {
 async function deleteCurrentSet() {
     const keys = Object.keys(state.sets);
     if (keys.length <= 1) { showToast('Cannot delete the last set.', 'error'); return; }
-    if (!await confirmAction(`Delete set "${state.current}"?`, 'Delete')) return;
+    if (!await confirmAction(`Delete set "${currentSet().name}"?`, 'Delete')) return;
     const deleted = state.current;
     delete state.sets[deleted];
-    delete state.settings[deleted];
     state.current = keys.find(k => k !== deleted);
     expandedRows.clear();
     saveState();
     render();
 }
 
-function lastPickFor(setName) {
+function lastPickFor(setId) {
     for (let i = state.history.length - 1; i >= 0; i--) {
-        if (state.history[i].set === setName) return state.history[i].pick;
+        if (state.history[i].setId === setId) return state.history[i].optId;
     }
     return null;
 }
 
 function doPick() {
-    const options  = state.sets[state.current] || [];
+    const options  = currentSet().options;
     let { pairs, total } = buildPairs(options);
     if (state.avoidLast && pairs.length > 1) {
         const rest = buildPairs(options, lastPickFor(state.current));
@@ -795,10 +652,10 @@ function doPick() {
         }
 
         document.getElementById('pickStatus').textContent = 'Picked ' + pick;
-        pushCapped(state.history, { set: state.current, pick, ts: Date.now() }, 200);
+        pushCapped(state.history, { setId: state.current, optId: chosen[0].id, set: currentSet().name, pick, ts: Date.now() }, 200);
         saveState();
         renderHistory();
-        if (settingsFor(state.current).decay.on) renderOptions();
+        if (currentSet().settings.decay.on) renderOptions();
 
         btn.disabled = false;
     }, 1550);
@@ -821,36 +678,30 @@ async function clearHistory() {
 }
 
 function exportSet() {
-    const data = { name: state.current, options: state.sets[state.current], settings: settingsFor(state.current) };
+    const set  = currentSet();
+    const data = { id: set.id, name: set.name, options: set.options, settings: set.settings };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    downloadBlob(blob, state.current.replace(/[^a-zA-Z0-9-_]+/g, '_') + '_options.json');
+    downloadBlob(blob, set.name.replace(/[^a-zA-Z0-9-_]+/g, '_') + '_options.json');
 }
 
-function normalizeImportedOption(o) {
-    const out = {
-        name:   String((o && o.name) || '').trim(),
-        weight: parseWeight(o && o.weight),
-        days:   (o && o.days && typeof o.days === 'object') ? o.days : {},
-    };
-    const lat = toCoord(o && o.lat), lng = toCoord(o && o.lng);
-    if (isLatLng(lat, lng)) { out.lat = lat; out.lng = lng; }
-    const area = String((o && o.area) || '').trim();
-    if (area) out.area = area;
-    return out;
+function takenIds() {
+    const ids = new Set(Object.keys(state.sets));
+    Object.values(state.sets).forEach(set => set.options.forEach(o => ids.add(o.id)));
+    return ids;
 }
 
-// Shared by file importers: resolves name conflicts, cleans options/settings, switches to the new set.
-async function addImportedSet(name, options, settings) {
-    let finalName = String(name || 'Imported').trim() || 'Imported';
+// Shared by file importers: resolves name conflicts, cleans options/settings (v1 or v2 shape), switches to the new set.
+async function addImportedSet(data) {
+    let finalName = String(data.name || 'Imported').trim() || 'Imported';
     if (isNameTaken(finalName)) {
         const choice = await promptText(`Set "${finalName}" already exists. New name:`, finalName + ' 2');
         if (!choice || !choice.trim()) return false;
         finalName = choice.trim();
         if (isNameTaken(finalName)) { showToast('A set with that name already exists.', 'error'); return false; }
     }
-    state.sets[finalName] = options.map(normalizeImportedOption).filter(o => o.name);
-    state.settings[finalName] = normalizeSettings(settings);
-    state.current = finalName;
+    const set = normalizeImportedSet({ ...data, name: finalName }, takenIds());
+    state.sets[set.id] = set;
+    state.current = set.id;
     expandedRows.clear();
     saveState();
     render();
@@ -864,60 +715,10 @@ async function importSet(event) {
     try {
         const data = JSON.parse(await file.text());
         if (!Array.isArray(data.options)) throw new Error();
-        await addImportedSet(data.name, data.options, data.settings);
+        await addImportedSet(data);
     } catch {
         showToast('Could not import: invalid or unrecognised JSON format.', 'error');
     }
-}
-
-function parseCsvLine(line) {
-    const cells = [];
-    let cur = '', quoted = false;
-    for (let i = 0; i < line.length; i++) {
-        const c = line[i];
-        if (quoted) {
-            if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-            else if (c === '"') quoted = false;
-            else cur += c;
-        } else if (c === '"') quoted = true;
-        else if (c === ',') { cells.push(cur); cur = ''; }
-        else cur += c;
-    }
-    cells.push(cur);
-    return cells;
-}
-
-function parsePickerCsv(text) {
-    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
-    const start = lines.findIndex(l => l.trim() !== '');
-    if (start === -1) return [];
-    const header = parseCsvLine(lines[start]).map(h => h.trim().toLowerCase());
-    const col = (...names) => header.findIndex(h => names.includes(h));
-    const iDest = col('destination'), iWeight = col('weight'), iArea = col('area');
-    const iLat = col('lat'), iLng = col('lng', 'lon', 'long');
-    if (iDest === -1) return [];
-
-    const options = [];
-    let currentArea = '';
-    for (const line of lines.slice(start + 1)) {
-        const cells = parseCsvLine(line).map(c => c.trim());
-        if (cells.every(c => c === '')) continue;
-        if (cells[0].startsWith('./')) { currentArea = cells[0].slice(2).trim(); continue; }
-        const name = cells[iDest] || '';
-        if (!name) continue;
-
-        const rawWeight = iWeight === -1 ? '' : (cells[iWeight] || '');
-        const weight = rawWeight === '' ? CSV_DEFAULT_WEIGHT : Number(rawWeight); // explicit 0 stays 0
-        const opt = { name, weight: Number.isFinite(weight) ? weight : CSV_DEFAULT_WEIGHT };
-        const area = (iArea !== -1 && cells[iArea]) || currentArea;
-        if (area) opt.area = area;
-        if (iLat !== -1 && iLng !== -1 && cells[iLat] && cells[iLng]) {
-            opt.lat = cells[iLat];
-            opt.lng = cells[iLng];
-        }
-        options.push(opt);
-    }
-    return options;
 }
 
 async function importCsv(event) {
@@ -929,7 +730,7 @@ async function importCsv(event) {
         showToast('Could not import: no destinations found in CSV.', 'error');
         return;
     }
-    await addImportedSet(file.name.replace(/\.[^.]+$/, ''), options);
+    await addImportedSet({ name: file.name.replace(/\.[^.]+$/, ''), options });
 }
 
 bindActionKey('pickBtn');

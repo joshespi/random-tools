@@ -4,3 +4,4 @@ src/VERSION
 .deploy.lock
 .deploy-previous
 __pycache__/
+localonly/

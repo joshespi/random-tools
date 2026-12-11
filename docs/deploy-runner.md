@@ -69,7 +69,9 @@ random-tools)
 tracked files, fetches and checks out the ref (detached HEAD), records
 `<from> <to> <state>` in `.deploy-previous`, stamps `src/VERSION` with the
 short hash, rebuilds images only if the Dockerfile, docker-compose.yml,
-`storyvoice/` or `apache/` changed, restarts the stack, and health-checks `http://localhost:<web port>/`.
+`storyvoice/` or `apache/` changed, restarts the stack, and health-checks `http://localhost:<web port>/` plus
+`/storyvoice/api/status` through the web proxy (it must list at least one voice).
+A failed check exits 1 and leaves the state `pending`, so `--rollback` can undo it.
 `joshe` needs to run docker and reach `origin` (`git remote -v` must point at
 GitHub).
 

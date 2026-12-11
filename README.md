@@ -2,7 +2,7 @@
 
 Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in your browser (Storyvoice is the exception, see below).
 
-- **Weighted Picker** — Options with weights and day-of-week bonuses. Optional decay (recent picks lose weight, then recover) and distance weighting from a chosen starting point. Named sets saved to localStorage with JSON import/export and CSV import.
+- **Weighted Picker** — Options with weights and day-of-week bonuses. Optional decay (recent picks lose weight, then recover) and distance weighting from a chosen starting point. Named sets saved to localStorage with JSON import/export and CSV import. See the [spec](docs/specs/picker.md).
 - **Passphrase Generator** — Word-based passphrases from the 7,776-word EFF pool. Configurable count, delimiter, capitalisation, appended number/symbol.
 - **Key Generator** — Random keys and secrets (base64, base64url, hex, UUID v4) with custom length and prefix. Presets for Laravel `APP_KEY`, JWT secrets and more.
 - **Tip Calculator** — Bill, tip percentage and split, with optional round-to-whole-dollar per person.
@@ -39,6 +39,8 @@ The script writes the short commit hash to `src/VERSION` (gitignored). That hash
 
 ### Storyvoice
 
+See the [spec](docs/specs/storyvoice.md) for behavior, API and limits.
+
 Runs as a sidecar container (`storyvoice/`, Node + Kokoro + Piper) that only `web` can reach; Apache proxies `/storyvoice/api/` and `/storyvoice/audio/` to it. The first `docker compose up --build` downloads ~470 MB of voice models (Kokoro is ~350 MB of that).
 
 Limits are env vars (defaults shown). The per-IP count includes previews.
@@ -50,7 +52,7 @@ Limits are env vars (defaults shown). The per-IP count includes previews.
 | `SV_GLOBAL_PER_HOUR` | 30 | Requests per hour, all visitors |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before MP3s are deleted |
 | `SV_CPUS` | 2 | CPU cap for the storyvoice container (also sets Kokoro's thread count) |
-| `SV_MEM_LIMIT` | 3g | Memory cap for the storyvoice container (a 20,000-character Kokoro narration peaked around 820 MB before audio was streamed to disk; re-measure before lowering) |
+| `SV_MEM_LIMIT` | 1536m | Memory cap for the storyvoice container. Measured 2026-12-11 at `SV_CPUS=2`: 20,000-character narrations peaked at 854 MB (Kokoro `am_michael`; Heart and George ~840 MB) and 504 MB (Piper Alan), so this is ~1.5x the Kokoro peak. A 20,000-character Kokoro narration takes ~7-8 minutes. |
 
 To tune, put overrides in a gitignored `.env` next to `docker-compose.yml` on the server, then `docker compose up -d` (no rebuild needed).
 
