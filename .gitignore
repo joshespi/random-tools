@@ -3,3 +3,4 @@ src/VERSION
 .env
 .deploy.lock
 .deploy-previous
+__pycache__/

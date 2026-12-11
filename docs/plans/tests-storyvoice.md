@@ -2,7 +2,7 @@
 
 # Storyvoice and deploy tests
 
-The repo has no tests. CI (`.github/workflows/ci.yml`) only lints PHP, runs `bash -n scripts/deploy.sh`, `node --check storyvoice/server.mjs`, checks the built CSS is fresh, and builds the Docker images. The sections below add the first tests, aimed at the logic most likely to break quietly.
+The repo has no tests. CI (`.github/workflows/ci.yml`) only lints PHP, runs `bash -n scripts/deploy.sh`, `node --check storyvoice/server.mjs`, `python3 -m py_compile storyvoice/kokoro_tts.py`, checks the built CSS is fresh, and builds the Docker images. The sections below add the first tests, aimed at the logic most likely to break quietly.
 
 ## Test harness for the Storyvoice server
 
@@ -23,6 +23,8 @@ The repo has no tests. CI (`.github/workflows/ci.yml`) only lints PHP, runs `bas
   - `/api/jobs/<unknown>` → 404. `/audio/<bad name>` → 404; `/audio/../x` style paths never reach the filesystem.
   - Cleanup: an MP3 older than `SV_AUDIO_TTL_HOURS` is deleted and its job forgotten; a fresh one stays; idle IPs are dropped from the rate-limit map (export `cleanup` or trigger it via the test hook).
   - Cancel: `/api/cancel` for the active job marks it cancelled; for an unknown id returns `{ok:true}` and changes nothing.
+  - Voices: with only some model files present under the test voices dir, `/api/status` lists only installed voices, and each entry has exactly `id`, `name`, `description` (no `engine`, `lang`, `files`). A generate request for a known but uninstalled voice → 400.
+  - Engine args: with `PYTHON_BIN` pointing at a fake script that logs its argv, a Kokoro voice runs `kokoro_tts.py` with `--voice <id> --lang <lang> --speed <speed> --pause <pause> --output <job>.wav`; a Piper voice runs `-m piper` with `--length_scale 1/speed` and `--sentence_silence <pause>`.
 - **Test command:** `cd storyvoice && node --test` (then add a `Test Storyvoice server` step to the `check` job in `ci.yml`).
 
 ## deploy.sh rollback logic
@@ -41,3 +43,19 @@ The repo has no tests. CI (`.github/workflows/ci.yml`) only lints PHP, runs `bas
   - Edited tracked file blocks a pulling deploy; `--no-pull` allows it.
   - Changes under `storyvoice/`, `apache/`, `Dockerfile`, `docker-compose.yml` trigger `up -d --build`; a `src/`-only change doesn't.
 - **Test command:** `bash scripts/test-deploy.sh` (add as a CI step in the `check` job).
+
+## Kokoro script tests
+
+- **Why:** `storyvoice/kokoro_tts.py` decides where pauses go (sentence splitting, with a merge after abbreviations and initials) and writes the WAV atomically via a `.part` file. A regex change can silently put pauses mid-sentence or drop text, and none of it is tested.
+- **Where:** `storyvoice/kokoro_tts.py` (`split_sentences`, `ABBREVIATION`, `main`); new `storyvoice/test/test_kokoro_tts.py`.
+- **Proposed approach:** Python stdlib `unittest`, no new tooling. `split_sentences` is importable without numpy/onnxruntime (those imports are inside `main`), so its tests run anywhere. For `main`, either run it inside the built image, or inject a fake `kokoro_onnx.Kokoro` via `sys.modules` and skip when numpy/soundfile are missing (`unittest.skipUnless`).
+- **Door:** two-way. Test-only. Keep `storyvoice/test/` out of the image (the `.dockerignore` allowlist already excludes it).
+- **Risks / open questions:** CI's `check` job has python3 but not numpy/soundfile; decide whether the `main` tests run in the `docker-build` job (`docker compose run --rm storyvoice python -m unittest ...`) or stay skipped in CI.
+- **Suggested scope:** in: the cases below. Out: audio-quality checks or running the real Kokoro model.
+- **Cases to cover:**
+  - Splits on `.`, `!`, `?`, `…`, closing quotes/brackets after punctuation, and blank-line paragraph breaks.
+  - Does not split after `Mr.`, `Mrs.`, `Dr.`, `St.`, `e.g.`, `i.e.`, or single initials (`J. R. R. Tolkien`); does split after a normal word.
+  - Drops pieces with no word characters (`...`, `—`); empty or whitespace-only input → no sentences, and `main` exits 1 with `no speakable text in input`.
+  - `main` with a fake engine: output WAV is mono PCM_16 at the engine's sample rate, length = sum of sentence samples + one pause per sentence; no `.part` file is left behind.
+  - `main` when the fake engine raises on the second sentence: exit 1, stderr starts with `kokoro_tts:`, neither `--output` nor `.part` exists.
+- **Test command:** `cd storyvoice && python -m unittest discover -s test` (add a CI step once it exists).

@@ -13,18 +13,18 @@ Follow-ups found while reviewing the Storyvoice sidecar (`storyvoice/`, `src/sto
 - **Risks / open questions:** keep the old `status` field for one deploy, or cut over at once?
 - **Suggested scope:** in: server job shape, jobs endpoint, page polling. Out: any new states or progress percentages.
 
-## Stream piper output into ffmpeg
+## Stream TTS output into ffmpeg
 
-- **Why:** `generate()` writes a full WAV to disk with piper, then runs ffmpeg on it, strictly one after the other. That is ~10 MB of temp I/O per minute of audio and doubles wall time on long chapters.
-- **Where:** `storyvoice/server.mjs` `run()` and `generate()`.
-- **Proposed approach:** run piper with raw output to stdout (`--output-raw` / `--output_file -`, check piper-tts 1.8.0 flags) and pipe it into `ffmpeg -f s16le -ar <rate> -ac 1 -i - ... out.mp3`. Read the sample rate per voice from `voices/<id>.onnx.json` (`audio.sample_rate`; lessac-medium is 22050, alan-low 16000) once at startup. `run()` needs to manage two children: kill both on cancel/timeout, reject if either exits non-zero, keep the "Speaking"/"Creating" phase text (or merge into one phase).
+- **Why:** `generate()` writes a full WAV to disk with Piper or Kokoro, then runs ffmpeg on it, strictly one after the other. That is ~10 MB of temp I/O per minute of audio and doubles wall time on long chapters.
+- **Where:** `storyvoice/server.mjs` `run()` and `generate()`; `storyvoice/kokoro_tts.py` (writes the WAV via `soundfile`).
+- **Proposed approach:** run piper with raw output to stdout (`--output-raw` / `--output_file -`, check piper-tts 1.8.0 flags) and pipe it into `ffmpeg -f s16le -ar <rate> -ac 1 -i - ... out.mp3`. Read the sample rate per voice from `voices/<id>.onnx.json` (`audio.sample_rate`; lessac-medium is 22050, alan-low 16000) once at startup. For Kokoro (24000 Hz), give `kokoro_tts.py` an option to write raw s16le PCM to stdout instead of a WAV; it already streams sentence by sentence, so this keeps memory flat. Note `run()` currently ignores child stdout. `run()` needs to manage two children: kill both on cancel/timeout, reject if either exits non-zero, keep the "Speaking"/"Creating" phase text (or merge into one phase).
 - **Door:** two-way. Internal to the sidecar; output format unchanged.
 - **Risks / open questions:** stderr from both processes; backpressure; a partial MP3 left behind on failure must still be deleted. Verify output quality matches the WAV route.
 - **Suggested scope:** in: server pipeline + cancel/error handling. Out: changing codec settings or voices.
 
 ## Cache the CI Docker build
 
-- **Why:** the `docker-build` job in `.github/workflows/ci.yml` runs `docker compose build` cold on every push and PR: apt-get, `pip install piper-tts`, and ~120 MB of voice-model downloads from Hugging Face. Minutes of runner time for nothing when `storyvoice/` didn't change.
+- **Why:** the `docker-build` job in `.github/workflows/ci.yml` runs `docker compose build` cold on every push and PR: apt-get, `pip install piper-tts kokoro-onnx soundfile`, and ~470 MB of voice-model downloads (Piper from Hugging Face, Kokoro ~350 MB from GitHub releases). Minutes of runner time for nothing when `storyvoice/` didn't change.
 - **Where:** `.github/workflows/ci.yml` (`docker-build` job; `deploy` has `needs: docker-build`).
 - **Proposed approach:** either add `docker/setup-buildx-action` + `docker/bake-action` (reads the compose file) with `cache-from/cache-to: type=gha,mode=max`, or gate the job with a paths filter (`storyvoice/**`, `apache/**`, `Dockerfile`, `docker-compose.yml`). Caching is the safer choice; a paths filter means `deploy` must tolerate a skipped `docker-build` (`if: always() && ...` with explicit result checks).
 - **Door:** two-way. CI-only.
@@ -52,3 +52,12 @@ Follow-ups found while reviewing the Storyvoice sidecar (`storyvoice/`, `src/sto
 - **Door:** one-way-ish. **Hits:** how production deploys for this and the sibling repos. **Worst case:** deploys stop working until the new path is set up; noticed when a tag doesn't go live. **Way back:** keep the current runner registered (but idle) until the new path has deployed successfully a few times. **Make it two-way:** run the new path in parallel first, then remove the old runner.
 - **Risks / open questions:** which option fits the homelab; whether the other repos are public too; where the deploy-label path (merged PR with `deploy` label) fits a server-pull model.
 - **Suggested scope:** in: deploy trigger path and docs for this repo, with a note for the sibling repos. Out: changing `scripts/deploy.sh` itself.
+
+## Re-measure Kokoro memory and right-size the cap
+
+- **Why:** `SV_MEM_LIMIT` was raised from 1g to 3g because a 20,000-character Kokoro narration peaked around 820 MB when `kokoro_tts.py` held every sentence in RAM. It now streams each sentence to the WAV, so the real peak should be roughly the model plus one sentence. The 3g default may be far more than needed on a shared host.
+- **Where:** `docker-compose.yml` (`mem_limit`), `README.md` (env var table, `SV_MEM_LIMIT` row), `storyvoice/kokoro_tts.py`.
+- **Proposed approach:** build the image, run a 20,000-character narration with each Kokoro voice under `docker stats` (or read `memory.peak` from the container's cgroup), and do the same with Piper. Set the default to the measured peak plus ~50% headroom, and update the README note with the new figure. While measuring, also record wall time against `JOB_TIMEOUT_MS` (20 min) at `SV_CPUS=2`, since Kokoro is now the default voice.
+- **Door:** two-way. A compose default; `.env` can override it. Too low a cap shows up as OOM-killed jobs ("Audio engine failed (null)").
+- **Risks / open questions:** onnxruntime's arena can hold memory after peaks; measure the full run, not one sentence. If 20k chars exceeds the timeout, lower `SV_MAX_CHARS` for Kokoro or raise the timeout.
+- **Suggested scope:** in: measurement, compose default, README note. Out: changing engines or models.
