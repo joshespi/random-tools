@@ -2,7 +2,7 @@
 
 Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in your browser (Storyvoice is the exception, see below).
 
-- **Weighted Picker** — Options with weights and day-of-week bonuses. Named sets saved to localStorage with import/export.
+- **Weighted Picker** — Options with weights and day-of-week bonuses. Optional decay (recent picks lose weight, then recover) and distance weighting from a chosen starting point. Named sets saved to localStorage with JSON import/export and CSV import.
 - **Passphrase Generator** — Word-based passphrases from the 7,776-word EFF pool. Configurable count, delimiter, capitalisation, appended number/symbol.
 - **Key Generator** — Random keys and secrets (base64, base64url, hex, UUID v4) with custom length and prefix. Presets for Laravel `APP_KEY`, JWT secrets and more.
 - **Tip Calculator** — Bill, tip percentage and split, with optional round-to-whole-dollar per person.
