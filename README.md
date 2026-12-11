@@ -9,7 +9,7 @@ Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in
 - **Dice Roller** — d4–d100, any count, flat modifier, animated rolls and history.
 - **Coin Flip** — Animated flip with streak tracking and history.
 - **Meme Builder** — Templates or your own image (upload, paste or drop), draggable text, PNG download.
-- **Storyvoice** — Paste text, pick a voice, get an MP3 narration (Piper TTS). The one tool that uses the server: your text is sent to it to be narrated, and the MP3s are deleted after 24 hours.
+- **Storyvoice** — Paste text, pick a voice, get an MP3 narration (Kokoro and Piper TTS). The one tool that uses the server: your text is sent to it to be narrated, and the MP3s are deleted after 24 hours.
 
 The app is installable as a PWA and works offline once visited (service worker in `src/sw.js`).
 
@@ -39,7 +39,7 @@ The script writes the short commit hash to `src/VERSION` (gitignored). That hash
 
 ### Storyvoice
 
-Runs as a sidecar container (`storyvoice/`, Node + Piper) that only `web` can reach; Apache proxies `/storyvoice/api/` and `/storyvoice/audio/` to it. The first `docker compose up --build` downloads ~120 MB of voices.
+Runs as a sidecar container (`storyvoice/`, Node + Kokoro + Piper) that only `web` can reach; Apache proxies `/storyvoice/api/` and `/storyvoice/audio/` to it. The first `docker compose up --build` downloads ~470 MB of voice models (Kokoro is ~350 MB of that).
 
 Limits are env vars (defaults shown). The per-IP count includes previews.
 
@@ -49,8 +49,8 @@ Limits are env vars (defaults shown). The per-IP count includes previews.
 | `SV_PER_IP_PER_HOUR` | 5 | Requests per IP per hour |
 | `SV_GLOBAL_PER_HOUR` | 30 | Requests per hour, all visitors |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before MP3s are deleted |
-| `SV_CPUS` | 2 | CPU cap for the storyvoice container |
-| `SV_MEM_LIMIT` | 1g | Memory cap for the storyvoice container |
+| `SV_CPUS` | 2 | CPU cap for the storyvoice container (also sets Kokoro's thread count) |
+| `SV_MEM_LIMIT` | 3g | Memory cap for the storyvoice container (a 20,000-character Kokoro narration peaked around 820 MB before audio was streamed to disk; re-measure before lowering) |
 
 To tune, put overrides in a gitignored `.env` next to `docker-compose.yml` on the server, then `docker compose up -d` (no rebuild needed).
 

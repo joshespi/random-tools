@@ -67,6 +67,9 @@ jobs:
       - name: Check Storyvoice server syntax
         run: node --check storyvoice/server.mjs
 
+      - name: Check Kokoro script syntax
+        run: python3 -m py_compile storyvoice/kokoro_tts.py
+
   docker-build:
     name: Docker image builds
     runs-on: ubuntu-latest

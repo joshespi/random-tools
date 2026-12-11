@@ -28,7 +28,7 @@ const globalPerHour = envNum('SV_GLOBAL_PER_HOUR', 30);
 const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
-const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/ffmpeg run
+const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/kokoro/ffmpeg run
 const CLEANUP_EVERY_MS = 15 * MINUTE;
 const MAX_TITLE = 150; // matches the page's maxlength
 const MAX_JOBS_KEPT = 100;
@@ -39,15 +39,23 @@ const audioDir = path.join(root, 'audio');
 
 await mkdir(audioDir, {recursive: true});
 
+const KOKORO_MODEL = 'kokoro-v1.0.onnx';
+const KOKORO_VOICES = 'voices-v1.0.bin';
+const kokoroFiles = [KOKORO_MODEL, KOKORO_VOICES];
+const piperFiles = id => [id + '.onnx', id + '.onnx.json'];
 const voices = [
-  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality'},
-  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice'},
+  {id: 'af_heart', name: 'Heart', description: 'American English · natural, expressive', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
+  {id: 'af_bella', name: 'Bella', description: 'American English · warm', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
+  {id: 'bf_emma', name: 'Emma', description: 'British English · clear', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
+  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', engine: 'piper', files: piperFiles('en_US-lessac-medium')},
+  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', engine: 'piper', files: piperFiles('en_GB-alan-low')},
 ];
 // Voice models are baked into the image, so check for them once.
 const installedVoices = voices.filter(voice =>
-  existsSync(path.join(root, 'voices', voice.id + '.onnx.json')) &&
-  existsSync(path.join(root, 'voices', voice.id + '.onnx'))
+  voice.files.every(file => existsSync(path.join(root, 'voices', file)))
 );
+// What /api/status shows: the engine details stay server-side.
+const publicVoices = installedVoices.map(({id, name, description}) => ({id, name, description}));
 
 const jobs = new Map();
 let active = null;
@@ -153,13 +161,25 @@ async function generate(job, text, voice, speed, pause) {
   const mp3 = path.join(audioDir, job.id + '.mp3');
   try {
     job.status = 'Speaking your story';
-    await run(process.env.PYTHON_BIN || 'python3', [
-      '-m', 'piper',
-      '--model', path.join(root, 'voices', voice + '.onnx'),
-      '--output_file', wav,
-      '--length_scale', String(1 / speed),
-      '--sentence_silence', String(pause),
-    ], text + '\n', job);
+    const args = voice.engine === 'kokoro'
+      ? [
+        path.join(root, 'kokoro_tts.py'),
+        '--model', path.join(root, 'voices', KOKORO_MODEL),
+        '--voices', path.join(root, 'voices', KOKORO_VOICES),
+        '--voice', voice.id,
+        '--lang', voice.lang,
+        '--speed', String(speed),
+        '--pause', String(pause),
+        '--output', wav,
+      ]
+      : [
+        '-m', 'piper',
+        '--model', path.join(root, 'voices', voice.id + '.onnx'),
+        '--output_file', wav,
+        '--length_scale', String(1 / speed),
+        '--sentence_silence', String(pause),
+      ];
+    await run(process.env.PYTHON_BIN || 'python3', args, text + '\n', job);
     if (job.cancelled) throw new Error('Generation cancelled.');
     job.status = 'Creating your MP3';
     await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-codec:a', 'libmp3lame', '-q:a', '2', mp3], '', job);
@@ -210,7 +230,7 @@ const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url, origin).pathname;
     if (req.method === 'GET' && pathname === '/api/status') {
       return json(res, {
-        voices: installedVoices,
+        voices: publicVoices,
         busy: !!active,
         maxChars,
         ttlHours,
@@ -244,10 +264,11 @@ const server = http.createServer(async (req, res) => {
         if (active) {
           return json(res, {error: 'Someone else is narrating right now. Please try again in a minute or two.'}, 409);
         }
-        const {text, voice, speed, pause, title} = body;
+        const {text, voice: voiceId, speed, pause, title} = body;
+        const voice = installedVoices.find(candidate => candidate.id === voiceId);
         if (
           typeof text !== 'string' || !text.trim() || text.length > maxChars ||
-          !voices.some(candidate => candidate.id === voice) ||
+          !voice ||
           !Number.isFinite(speed) || speed < .65 || speed > 1.5 ||
           !Number.isFinite(pause) || pause < 0 || pause > 2 ||
           typeof title !== 'string' || title.length > MAX_TITLE
