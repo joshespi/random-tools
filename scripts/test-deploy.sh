@@ -7,7 +7,7 @@
 set -uo pipefail
 
 DEPLOY_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
@@ -31,7 +31,15 @@ cat > "$BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 [ "${FAKE_HEALTH:-ok}" = ok ] || exit 22
 for a in "$@"; do
-    case "$a" in *storyvoice/api/status) echo '{"voices":[{"id":"af_heart"}]}' ;; esac
+    case "$a" in
+        *storyvoice/api/status)
+            if [ "${FAKE_STORYVOICE:-ok}" = empty ]; then
+                echo '{"voices":[]}'
+            else
+                echo '{"voices":[{"id":"af_heart"}]}'
+            fi
+            ;;
+    esac
 done
 exit 0
 EOF
@@ -72,7 +80,7 @@ run_case() { # name function
 # Sets REPO, A, B.
 setup() {
     local changed="${1:-src/index.php}" dir
-    dir="$(mktemp -d "$WORK/case.XXXX")"
+    dir="$(mktemp -d "$WORK/case.XXXX")" || exit 1
     local seed="$dir/seed"
     git init -q -b main "$seed"
     mkdir -p "$seed/scripts" "$seed/src" "$seed/storyvoice" "$seed/apache"
@@ -128,6 +136,14 @@ t_failed_health_pending() {
     assert_eq 1 "$RC" "exit code"
     assert_eq "$A $B pending" "$(state)" ".deploy-previous"
     assert_contains "$OUT" "ERROR: health check" "output"
+}
+
+t_empty_voices_pending() {
+    setup
+    FAKE_STORYVOICE=empty deploy
+    assert_eq 1 "$RC" "exit code"
+    assert_eq "$A $B pending" "$(state)" ".deploy-previous"
+    assert_contains "$OUT" "ERROR: health check http://localhost:8083/storyvoice/api/status failed" "output"
 }
 
 t_rollback_after_failure() {
@@ -208,6 +224,7 @@ echo "test-deploy.sh ($FLOCK_NOTE)"
 run_case "successful deploy writes '<before> <after> ok'"              t_success_writes_ok
 run_case "no-op deploy leaves .deploy-previous untouched"              t_noop_leaves_record
 run_case "failed health check leaves pending, exits 1"                 t_failed_health_pending
+run_case "healthy web with no Storyvoice voices still fails deploy"     t_empty_voices_pending
 run_case "rollback after failure checks out <from>; second refuses"    t_rollback_after_failure
 run_case "rollback refuses when state is ok"                           t_rollback_refuses_when_ok
 run_case "rollback refuses when HEAD isn't <to>"                       t_rollback_refuses_head_not_to

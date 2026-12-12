@@ -59,3 +59,21 @@ Code done and machine-checked 2026-12-11 against the real image: stdout is PCM-o
 - **Door:** one-way-ish. **Hits:** how production deploys for this and the sibling repos. **Worst case:** deploys stop working until the new path is set up; noticed when a tag doesn't go live. **Way back:** keep the current runner registered (but idle) until the new path has deployed successfully a few times. **Make it two-way:** run the new path in parallel first, then remove the old runner.
 - **Risks / open questions:** which option fits the homelab; whether the other repos are public too; where the deploy-label path (merged PR with `deploy` label) fits a server-pull model.
 - **Suggested scope:** in: deploy trigger path and docs for this repo, with a note for the sibling repos. Out: changing `scripts/deploy.sh` itself.
+
+## Decide how cancelled narration counts toward quotas
+
+- **Why.** `working` refunds every cancelled start. A cancellation late in a job gives back the same quota as an immediate cancellation, even though the job already used the sidecar's single narration slot.
+- **Where.** `storyvoice/server.mjs`, especially `refundStart` and `generate`, and `docs/specs/storyvoice.md` under Limits and timing. The local `origin/main` implementation counts cancelled starts.
+- **Proposed approach.** Agree whether to count all cancellations or refund only early cancellations. Consider shipping a default-off setting first if the policy needs a trial.
+- **Door.** One-way once enabled because the policy affects live per-IP and global quotas. Users who cancel late may get `429` on a retry. Reverting restores future refunds, and already-counted starts age out within an hour.
+- **Risks and open questions.** Decide what counts as an early cancellation and how to handle multiple users behind one IP. Verify the policy against existing cancellation tests before rollout.
+- **Suggested scope.** Limit this decision to cancellation accounting and its documented behavior. Keep the job slot and timeout rules as they are.
+
+## Check job polling across a mixed-version deploy
+
+- **Why.** An open Storyvoice tab on the original client still reads `status`. `working` sends `state` and `phase`. The local `origin/main` also uses `audio` where `working` uses `url` for the finished MP3.
+- **Where.** `storyvoice/server.mjs`, `GET /api/jobs/:id`, and `src/storyvoice.php`, `check` and `showResult`.
+- **Proposed approach.** Identify the deployed polling contract before integrating. If old tabs must keep working, add a compatibility response for that contract and exercise both client versions against it.
+- **Door.** Two-way for an additive compatibility response during a staged rollout. Removing a field after clients rely on it affects existing tabs and needs a separate decision.
+- **Risks and open questions.** Confirm which clients are live, which URL field they expect, and whether they must survive a rollback as well as an upgrade.
+- **Suggested scope.** Cover polling and playback across the deployment boundary. Keep the new job lifecycle and rate-limit policy outside this change.
