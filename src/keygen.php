@@ -11,7 +11,6 @@ $presets = [
 $encodings = ['base64' => 'Base64', 'base64url' => 'Base64 URL-safe', 'hex' => 'Hex', 'uuid' => 'UUID v4'];
 $first = $presets['laravel'];
 
-$field = 'w-full field rounded-lg px-3 py-2 text-sm text-ink placeholder-subtle';
 include 'includes/header.php';
 ?>
 
@@ -23,7 +22,7 @@ include 'includes/header.php';
 
             <div>
                 <label for="preset" class="block text-sm text-muted mb-2">Preset</label>
-                <select id="preset" name="preset" class="<?= $field ?>">
+                <select id="preset" name="preset" class="input">
                     <?php foreach ($presets as $id => $p): ?>
                         <option value="<?= $id ?>"><?= htmlspecialchars($p['label']) ?></option>
                     <?php endforeach; ?>
@@ -32,7 +31,7 @@ include 'includes/header.php';
 
             <div>
                 <label for="encoding" class="block text-sm text-muted mb-2">Encoding</label>
-                <select id="encoding" name="encoding" class="<?= $field ?>">
+                <select id="encoding" name="encoding" class="input">
                     <?php foreach ($encodings as $id => $label): ?>
                         <option value="<?= $id ?>" <?= $first['encoding'] === $id ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
                     <?php endforeach; ?>
@@ -41,18 +40,18 @@ include 'includes/header.php';
 
             <div id="bytesRow">
                 <label for="bytes" class="block text-sm text-muted mb-2">Random bytes</label>
-                <input type="number" id="bytes" name="bytes" min="1" max="256" value="<?= $first['bytes'] ?>" class="<?= $field ?>">
+                <input type="number" id="bytes" name="bytes" min="1" max="256" value="<?= $first['bytes'] ?>" class="input">
             </div>
 
             <div>
                 <label for="prefix" class="block text-sm text-muted mb-2">Prefix <span class="text-faint">(optional)</span></label>
                 <input type="text" id="prefix" name="prefix" value="<?= htmlspecialchars($first['prefix']) ?>"
-                       placeholder="e.g. base64: or sk_" class="<?= $field ?>">
+                       placeholder="e.g. base64: or sk_" class="input">
             </div>
 
             <div>
                 <label for="quantity" class="block text-sm text-muted mb-2">How many</label>
-                <input type="number" id="quantity" name="quantity" min="1" max="20" value="1" class="<?= $field ?>">
+                <input type="number" id="quantity" name="quantity" min="1" max="20" value="1" class="input">
             </div>
         </div>
 
@@ -106,21 +105,6 @@ function render() {
             </button>
         </div>
     `).join('');
-}
-
-function copyText(btn, text) {
-    const flash = (label, cls) => {
-        const orig = btn.textContent;
-        btn.textContent = label;
-        btn.classList.add(...cls);
-        setTimeout(() => {
-            btn.textContent = orig;
-            btn.classList.remove(...cls);
-        }, 1500);
-    };
-    copyToClipboard(text)
-        .then(() => flash('copied', ['text-accent', 'border-accent-deep']))
-        .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 
 form.addEventListener('input', e => {

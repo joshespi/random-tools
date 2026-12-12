@@ -2,6 +2,8 @@
 // Registered as /sw.js?v=<deploy hash>: a new hash is a new worker, which gets a fresh cache and drops the old one.
 const CACHE = 'random-tools-' + (new URL(location.href).searchParams.get('v') || 'dev');
 // Only the shell; tool pages are cached as they're visited (network-first below).
+// How long a page waits on the network before a cached copy is shown instead.
+const NETWORK_WAIT_MS = 4000;
 const PRECACHE = ['/', '/manifest.json', '/favicon.svg'];
 
 // Colors below are literals (the worker has no access to app.css); keep in sync with :root in src/assets/input.css.
@@ -35,20 +37,18 @@ self.addEventListener('fetch', e => {
     const sameOrigin = url.origin === location.origin;
     // Storyvoice job polls and MP3s must always hit the network.
     if (url.pathname.startsWith('/storyvoice/')) return;
-    const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
-    if (!sameOrigin && !isFont) return;
+    if (!sameOrigin) return;
 
-    const isStatic = isFont || /\.(css|js|png|svg|woff2?)$/.test(url.pathname);
+    // Versioned static assets (?v=): fonts, css/js, images, and /assets/*.json (e.g. words.json). Not /manifest.json.
+    const isStatic = /\.(css|js|png|svg|woff2?)$/.test(url.pathname) || /^\/assets\/.+\.json$/.test(url.pathname);
     if (isStatic && url.pathname !== '/sw.js') {
         e.respondWith(
             caches.match(req).then(hit => hit || fetch(req).then(res => {
-                if (res.ok || res.type === 'opaque') {
+                if (res.ok) {
                     const copy = res.clone();
                     // Replace older ?v= versions of our own files instead of accumulating them.
-                    // (Not for fonts: Google's css2 URLs differ only by query.)
                     caches.open(CACHE).then(c =>
-                        (sameOrigin ? c.delete(req, { ignoreSearch: true }) : Promise.resolve())
-                            .then(() => c.put(req, copy)));
+                        c.delete(req, { ignoreSearch: true }).then(() => c.put(req, copy)));
                 }
                 return res;
             }).catch(() => caches.match(req, { ignoreSearch: true }))) // older ?v= copy beats no styles
@@ -56,14 +56,23 @@ self.addEventListener('fetch', e => {
         return;
     }
 
+    // Pages: network-first, but on a slow connection a cached copy wins after NETWORK_WAIT_MS.
+    // The network fetch keeps going and refreshes the cache whenever it finishes.
+    const network = fetch(req).then(res => {
+        if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then(c => c.put(req, copy));
+        }
+        return res;
+    });
+    e.waitUntil(network.catch(() => {}));
     e.respondWith(
-        fetch(req).then(res => {
-            if (res.ok) {
-                const copy = res.clone();
-                caches.open(CACHE).then(c => c.put(req, copy));
+        caches.match(req, { ignoreSearch: true }).then(hit => {
+            if (!hit) {
+                return network.catch(() => req.mode === 'navigate' ? offlineFallback() : Response.error());
             }
-            return res;
-        }).catch(() => caches.match(req, { ignoreSearch: true })
-            .then(hit => hit || (req.mode === 'navigate' ? offlineFallback() : undefined)))
+            const slow = new Promise(resolve => setTimeout(() => resolve(hit), NETWORK_WAIT_MS));
+            return Promise.race([network, slow]).catch(() => hit);
+        })
     );
 });

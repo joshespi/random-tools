@@ -5,7 +5,7 @@
 const token = (name) => `rgb(var(--c-${name}) / <alpha-value>)`;
 
 module.exports = {
-  content: ['./src/**/*.php'],
+  content: ['./src/**/*.php', './src/assets/*.js'],
   theme: {
     fontFamily: {
       sans: ['DM Sans', 'system-ui', 'sans-serif'],
@@ -14,7 +14,6 @@ module.exports = {
     extend: {
       colors: {
         // surfaces
-        canvas: token('canvas'),
         sunken: token('sunken'),
         panel: token('panel'),
         raised: token('raised'),

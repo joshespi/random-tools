@@ -15,7 +15,7 @@ include 'includes/header.php';
                 <div class="flex flex-wrap gap-2">
                     <?php foreach ([4, 6, 8, 10, 12, 20, 100] as $sides): ?>
                         <button type="button" data-sides="<?= $sides ?>"
-                                class="die-btn flex-1 min-w-[52px] py-1.5 rounded-lg border border-edge-strong bg-chip text-sm font-mono text-ink-dim hover:border-accent-solid hover:text-accent-bright transition-colors">
+                                class="die-btn chip-btn flex-1 min-w-[52px] py-1.5 rounded-lg text-sm font-mono">
                             d<?= $sides ?>
                         </button>
                     <?php endforeach; ?>
@@ -47,7 +47,7 @@ include 'includes/header.php';
 
         <div class="flex flex-wrap gap-2">
             <button onclick="clearDiceHistory()"
-                    class="px-3 py-1.5 btn-ghost">
+                    class="btn-ghost">
                 Clear history
             </button>
         </div>
@@ -83,54 +83,6 @@ include 'includes/header.php';
     </div>
 </div>
 
-<style>
-    .die-tile {
-        width: 64px; height: 64px;
-        border-radius: 1rem;
-        border: 2px solid var(--die-edge);
-        background: linear-gradient(145deg, var(--die-top), var(--die-bottom));
-        box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 3px 8px rgba(0,0,0,.35);
-        display: flex; align-items: center; justify-content: center;
-        flex-shrink: 0;
-    }
-    .die-tile.tumbling {
-        animation-name: dieShake;
-        animation-timing-function: ease-in-out;
-        animation-iteration-count: infinite;
-        animation-direction: alternate;
-        border-color: var(--metal);
-    }
-    .die-tile.settled {
-        animation: dieSettle 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-        border-color: var(--bronze);
-        transition: border-color 0.5s ease-out;
-    }
-    @keyframes dieShake {
-        from { transform: rotate(-4deg) scale(0.96); }
-        to   { transform: rotate(4deg) scale(1.04); }
-    }
-    @keyframes dieSettle {
-        0%   { transform: scale(1.18) rotate(0deg); }
-        60%  { transform: scale(0.94) rotate(0deg); }
-        100% { transform: scale(1) rotate(0deg); }
-    }
-    .die-face-inner {
-        font-weight: 800;
-        color: var(--ink);
-        line-height: 1;
-    }
-    .die-face-inner.num-6, .die-face-inner.num-8, .die-face-inner.num-10, .die-face-inner.num-12, .die-face-inner.num-20 {
-        font-size: 1.5rem;
-    }
-    .die-face-inner.num-100 {
-        font-size: 1.15rem;
-    }
-    #totalResult.reveal { animation: totalIn 0.25s ease-out; }
-    @keyframes totalIn {
-        from { opacity: 0; transform: translateY(4px) scale(0.96); }
-        to   { opacity: 1; transform: none; }
-    }
-</style>
 
 <script>
 const STORAGE_KEY = 'randomizer_dice_v1';
@@ -147,6 +99,12 @@ function saveState() {
 }
 
 let state = loadJSON(STORAGE_KEY, p => p && p.config, defaultState);
+{
+    // Older or hand-edited storage may lack fields; fill them from defaults.
+    const d = defaultState();
+    state = { ...d, ...state, config: { ...d.config, ...state.config } };
+    if (!Array.isArray(state.history)) state.history = [];
+}
 
 const dieButtons     = document.querySelectorAll('.die-btn');
 const countSliderEl  = document.getElementById('countSlider');
@@ -178,12 +136,7 @@ function pipSvg(value) {
 
 function setSides(sides) {
     state.config.sides = sides;
-    setActiveButton(
-        dieButtons,
-        btn => Number(btn.dataset.sides) === sides,
-        ['border-accent-solid', 'text-accent-bright'],
-        ['border-edge-strong', 'text-ink-dim']
-    );
+    setActiveButton(dieButtons, btn => Number(btn.dataset.sides) === sides);
     saveState();
     updateNotation();
 }
@@ -206,8 +159,14 @@ function setModifier(value) {
     updateNotation();
 }
 
-modInputEl.addEventListener('input', function () { setModifier(this.value); });
-modInputEl.addEventListener('change', saveState);
+// While typing, keep partial input like "-" in the field; normalize it once editing ends.
+modInputEl.addEventListener('input', function () {
+    const v = parseInt(this.value, 10);
+    if (!Number.isFinite(v)) return;
+    state.config.modifier = Math.max(-999, Math.min(999, v));
+    updateNotation();
+});
+modInputEl.addEventListener('change', function () { setModifier(this.value); saveState(); });
 document.getElementById('modDec').addEventListener('click', () => { setModifier(state.config.modifier - 1); saveState(); });
 document.getElementById('modInc').addEventListener('click', () => { setModifier(state.config.modifier + 1); saveState(); });
 
@@ -265,7 +224,7 @@ const TUMBLE_BASE  = 750;
 
 function doRoll() {
     const { sides, count, modifier } = state.config;
-    const finals = Array.from({ length: count }, () => 1 + Math.floor(Math.random() * sides));
+    const finals = Array.from({ length: count }, () => 1 + randInt(sides));
 
     rollBtn.disabled = true;
     totalResultEl.classList.remove('reveal');
@@ -273,17 +232,18 @@ function doRoll() {
     totalBreakEl.textContent = '';
     const tiles = buildTiles(count);
 
-    const maxStop = count > 1 ? TUMBLE_BASE + STAGGER_SPAN : TUMBLE_BASE;
+    const reduceMotion = prefersReducedMotion();
+    const stopAt = i => reduceMotion ? 0 : count > 1 ? TUMBLE_BASE + (i / (count - 1)) * STAGGER_SPAN : TUMBLE_BASE;
+    const maxStop = stopAt(count - 1);
     finals.forEach((finalVal, i) => {
         const { tile, inner } = tiles[i];
-        const stopAt = count > 1 ? TUMBLE_BASE + (i / (count - 1)) * STAGGER_SPAN : TUMBLE_BASE;
-        tickDie(inner, sides, stopAt, () => settleDie(tile, inner, finalVal, sides));
+        tickDie(inner, sides, stopAt(i), () => settleDie(tile, inner, finalVal, sides));
     });
 
     setTimeout(() => {
         revealTotal(finals, modifier, sides, count);
         rollBtn.disabled = false;
-    }, maxStop + 150);
+    }, reduceMotion ? 50 : maxStop + 150);
 }
 
 function revealTotal(finals, modifier, sides, count) {

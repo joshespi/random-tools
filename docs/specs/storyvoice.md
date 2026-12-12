@@ -90,7 +90,7 @@ Speed: Kokoro gets `--speed <speed>`; Piper gets `--length_scale <1/speed>` (a l
 
 ## Inputs and outputs
 
-All endpoints are under the public prefix `/storyvoice` (set by `SV_PUBLIC_PREFIX`). Errors are JSON `{"error": "<message>"}`. Every JSON response sends `Cache-Control: no-store`.
+Apache serves the endpoints under `/storyvoice`. Errors are JSON `{"error": "<message>"}`. Every JSON response sends `Cache-Control: no-store`.
 
 ### Endpoints
 
@@ -120,7 +120,7 @@ All endpoints are under the public prefix `/storyvoice` (set by `SV_PUBLIC_PREFI
 Request (JSON):
 
 ```json
-{"text": "...", "voice": "af_heart", "speed": 1, "pause": 0.3, "title": "Chapter 1"}
+{"text": "...", "voice": "af_heart", "speed": 1, "pause": 0.3}
 ```
 
 | Field | Rule |
@@ -129,7 +129,6 @@ Request (JSON):
 | `voice` | Must be the id of an installed voice |
 | `speed` | Finite number, 0.65 to 1.5 |
 | `pause` | Finite number, 0 to 2 (seconds) |
-| `title` | String (may be empty), at most 150 characters. Empty becomes "Untitled chapter" |
 
 Response `202`: `{"id": "<uuid>"}`.
 
@@ -138,31 +137,31 @@ The checks run in this order: Host, Origin, content type, body size, JSON parse,
 ### `GET /api/jobs/:id`
 
 ```json
-{"id": "<uuid>", "state": "running", "phase": "Speaking your story", "title": "Chapter 1"}
+{"id": "<uuid>", "state": "running", "phase": "Speaking your story"}
 ```
 
-(`error` and `url` are omitted from the JSON while unset.)
+(`error` and `audio` are omitted from the JSON while unset.)
 
 | `state` | Meaning | Also set |
 | --- | --- | --- |
 | `running` | Generating | `phase` |
-| `ready` | MP3 is available | `url`: `/storyvoice/audio/<id>.mp3` |
+| `ready` | MP3 is available | `audio`: `<id>.mp3`, relative to `/storyvoice/audio/` |
 | `error` | Failed | `error`: message |
 | `cancelled` | Stopped by `POST /api/cancel` | `error`: "Generation cancelled." (the page shows no message for it) |
 
 - `phase` is human-readable text for display. Clients must not branch on it. Today it is "Starting", then "Speaking your story".
 - There is no `status` field.
-- Jobs live in memory only. A server restart forgets them (404). At most 100 jobs are remembered; the oldest is dropped first.
+- Jobs live in memory only. A server restart forgets them (404). The cap is the greater of 100 and `SV_GLOBAL_PER_HOUR * SV_AUDIO_TTL_HOURS`. The oldest finished job is dropped first.
 - A `ready` job is forgotten when the cleanup sweep deletes its MP3. An `error` or `cancelled` job is forgotten by the sweep once `SV_AUDIO_TTL_HOURS` have passed since it finished.
 
 ### `POST /api/cancel`
 
 Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start is then given back to the rate limits.
 
-### `GET /audio/<id>.mp3`
+### `GET /audio/<id>.mp3` and `HEAD /audio/<id>.mp3`
 
 - Only names matching `<36 hex-and-dash characters>.mp3` are served; anything else is the generic 404.
-- Headers: `Content-Type: audio/mpeg`, `Content-Length`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
+- Audio uses private caching up to its remaining retention time. The server accepts single byte ranges for seeking and returns 416 for unsatisfiable ranges.
 - A missing or expired file gives 404 "The requested file was not found."
 
 ### Errors
@@ -183,20 +182,20 @@ Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an un
 | 429 | Storyvoice is very busy right now. Try again in about M minute(s). | Global limit |
 | 500 | The app could not complete this request. | Unexpected failure |
 
-A job that fails after it started reports `state: "error"` with a message such as "Audio engine failed (1)." or "MP3 encoder failed (1)." (the program's exit code; its error output is discarded because it can echo story text), or "Narration took too long and was stopped. Try a shorter passage."
+A job that fails after it started reports `state: "error"` with "Could not create the audio. Please try again." or a timeout message asking for a shorter passage.
 
 ### MP3 format
 
-- Mono, MP3 via `libmp3lame` at quality `-q:a 2` (variable bit rate, roughly 170-210 kbit/s).
+- Mono MP3 via `libmp3lame` at 48 kbit/s.
 - Sample rate follows the voice: 24000 Hz for Kokoro, the voice's own rate for Piper.
 - One MP3 per job. The encoder writes `<job id>.mp3.part` in the audio directory. The server renames it to `<job id>.mp3` after both programs succeed. Only the finished MP3 can be downloaded. A failed or cancelled job leaves no MP3.
 
 ### Generation pipeline
 
 - The engine reads the text on stdin and writes raw PCM to stdout. PCM (pulse-code modulation) is uncompressed audio: here, signed 16-bit little-endian samples, one channel, with no file header.
-- Piper runs as `python -m piper --output_raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
+- Piper runs as `python -m piper --output-raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
 - The PCM is piped straight into `ffmpeg` (`-f s16le -ar <rate> -ac 1`), which writes the MP3. There is no temporary WAV file. The one phase is "Speaking your story".
-- If either program fails, the other is stopped. The first to fail on its own is reported as the cause.
+- If either program fails, the other is stopped. Process names and exit codes are logged for diagnosis.
 - `kokoro_tts.py` can still write a WAV file with `--output <path>`; the server does not use it.
 
 ## Constraints
@@ -215,7 +214,6 @@ Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` 
 | `SV_MEM_LIMIT` | 1536m | Compose only. Memory cap for the sidecar container |
 | `OMP_NUM_THREADS` | 2 | Kokoro's thread count (set from `SV_CPUS` by compose; Dockerfile default 2) |
 | `SV_ALLOWED_HOSTS` | `storyvoice:43188,127.0.0.1:43188,localhost:43188` | Comma-separated Host header allowlist |
-| `SV_PUBLIC_PREFIX` | `/storyvoice` | Path prefix put in job URLs |
 | `SV_AUDIO_DIR` | `<app dir>/audio` | Where MP3s are written (mainly tests; compose mounts a volume at `/app/audio`) |
 | `SV_VOICES_DIR` | `<app dir>/voices` | Where voice models are read (mainly tests) |
 | `FFMPEG_BIN` | `ffmpeg` | Encoder program (mainly tests) |
@@ -257,7 +255,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 
 ### Privacy
 
-- The text, title, voice and settings are sent to the server only when the user starts a narration. Drafts stay in the browser.
+- The browser sends the text, voice and settings when the user starts a narration. The title and drafts stay in the browser.
 - The server keeps the text in memory only while the job runs. It does not store text on disk and the code does not log it. The engine's and encoder's error output is discarded, not logged or shown, because it can echo the text.
 - MP3s are deleted after `SV_AUDIO_TTL_HOURS`. Job records and rate-limit counters are in memory only; failed and cancelled job records are also dropped after `SV_AUDIO_TTL_HOURS`.
 - The page tells users: "Your text is sent to the server to be narrated. Generated MP3s are deleted after N hours."

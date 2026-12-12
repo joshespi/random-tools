@@ -1,6 +1,7 @@
 import {test, describe, before, after, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {canSpawnFakes} from './helpers.mjs';
 import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, utimesSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const pidLog = path.join(sandbox, 'pids.log');
 const fakePython = path.join(sandbox, 'fake-python');
 const fakeFfmpeg = path.join(sandbox, 'fake-ffmpeg');
 
-let importCount = 0;
+const skip = !canSpawnFakes && 'fake engine scripts need a shebang (Linux/macOS)';
 const servers = [];
 
 before(() => {
@@ -74,28 +75,29 @@ process.stdin.on('end', () => {
 
 after(async () => {
   await Promise.all(servers.map(s => new Promise(resolve => {
+    s.killActive();
     s.closeAllConnections();
     s.close(resolve);
   })));
   rmSync(sandbox, {recursive: true, force: true});
 });
 
-// Env is read at module load, so each config gets a fresh module instance.
+// Each server reads its configuration and keeps its own jobs and rate limits.
 async function startServer(env = {}) {
   const audioDir = mkdtempSync(path.join(sandbox, 'audio-'));
   const saved = {...process.env};
   Object.assign(process.env, {SV_AUDIO_DIR: audioDir, SV_VOICES_DIR: voicesDir}, env);
-  let mod;
+  let server;
   try {
-    mod = await import(`../server.mjs?instance=${++importCount}`);
+    const {createServer} = await import('../server.mjs');
+    server = createServer();
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
   }
-  const server = mod.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   servers.push(server);
-  return {mod, audioDir, port: server.address().port};
+  return {mod: server, audioDir, port: server.address().port};
 }
 
 function request(port, {method = 'GET', path: urlPath = '/', headers = {}, body} = {}) {
@@ -233,8 +235,6 @@ describe('default config', () => {
       'speed above 1.5': {speed: 1.6},
       'pause below 0': {pause: -0.1},
       'pause above 2': {pause: 2.1},
-      'non-string title': {title: 5},
-      'title over 150 chars': {title: 't'.repeat(151)},
     };
     for (const [name, overrides] of Object.entries(cases)) {
       test(name, async () => {
@@ -283,7 +283,7 @@ describe('default config', () => {
     });
   });
 
-  describe('engine args', () => {
+  describe('engine args', {skip}, () => {
     test('Kokoro voice runs kokoro_tts.py with voice, lang, speed, pause, raw stdout output', async () => {
       const res = await generate(port, {voice: 'bf_emma', speed: 1.2, pause: 0.7});
       assert.equal(res.status, 202);
@@ -309,12 +309,12 @@ describe('default config', () => {
       assert.equal(argAfter(args, '--model'), path.join(voicesDir, 'en_US-lessac-medium.onnx'));
       assert.equal(argAfter(args, '--length_scale'), '1.25');
       assert.equal(argAfter(args, '--sentence_silence'), '0.3');
-      assert.ok(args.includes('--output_raw'));
+      assert.ok(args.includes('--output-raw'));
       assert.equal(args.includes('--output_file'), false);
     });
   });
 
-  describe('ffmpeg pipeline', () => {
+  describe('ffmpeg pipeline', {skip}, () => {
     test('Piper voice streams into ffmpeg at the sample rate from its .onnx.json', async () => {
       const res = await generate(port, {voice: 'en_US-lessac-medium'}, {'x-forwarded-for': '198.51.100.24'});
       assert.equal((await waitForJob(port, res.body.id)).state, 'ready');
@@ -337,7 +337,7 @@ describe('default config', () => {
       assert.equal((await waitForJob(port, res.body.id)).state, 'ready');
       const [args] = readFfmpegCalls();
       const mp3 = path.join(audioDir, `${res.body.id}.mp3`);
-      assert.deepEqual(args.slice(-7), ['-codec:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', mp3 + '.part']);
+      assert.deepEqual(args.slice(-7), ['-codec:a', 'libmp3lame', '-b:a', '48k', '-f', 'mp3', mp3 + '.part']);
       assert.equal(existsSync(mp3 + '.part'), false);
       assert.equal((await request(port, {path: `/audio/${res.body.id}.mp3`})).status, 200);
     });
@@ -384,7 +384,7 @@ describe('default config', () => {
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.22'});
       const job = await waitForJob(port, res.body.id);
       assert.equal(job.state, 'error');
-      assert.match(job.error, /Audio engine failed \(1\)/);
+      assert.match(job.error, /Could not create the audio/);
       assert.equal(existsSync(path.join(audioDir, `${res.body.id}.mp3`)), false);
     });
 
@@ -393,13 +393,13 @@ describe('default config', () => {
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.23'});
       const job = await waitForJob(port, res.body.id);
       assert.equal(job.state, 'error');
-      assert.equal(job.error, 'MP3 encoder failed (1).');
+      assert.equal(job.error, 'Could not create the audio. Please try again.');
       assert.equal(existsSync(path.join(audioDir, `${res.body.id}.mp3`)), false);
       assert.equal(existsSync(path.join(audioDir, `${res.body.id}.mp3.part`)), false);
     });
   });
 
-  describe('busy and cancel', () => {
+  describe('busy and cancel', {skip}, () => {
     test('second generate while one is active returns 409; cancel stops only the active job', async () => {
       writeFileSync(holdFlag, '');
       const first = await generate(port);
@@ -425,7 +425,7 @@ describe('default config', () => {
     });
   });
 
-  describe('job state and phase', () => {
+  describe('job state and phase', {skip}, () => {
     test('jobs endpoint returns state and phase and no status', async () => {
       writeFileSync(holdFlag, '');
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.11'});
@@ -438,11 +438,11 @@ describe('default config', () => {
       await waitForJob(port, res.body.id);
     });
 
-    test('finished job has state ready and a url', async () => {
+    test('finished job has state ready and an audio filename', async () => {
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.12'});
       const job = await waitForJob(port, res.body.id);
       assert.equal(job.state, 'ready');
-      assert.match(job.url, /\.mp3$/);
+      assert.match(job.audio, /\.mp3$/);
     });
 
     test('cancelled job has state cancelled', async () => {
@@ -453,11 +453,11 @@ describe('default config', () => {
       assert.equal((await waitForJob(port, res.body.id)).state, 'cancelled');
     });
 
-    test('failing engine error shows label and exit code but none of its stderr', async () => {
+    test('failing engine returns a generic error without its stderr', async () => {
       writeFileSync(failFlag, '');
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.15'});
       const job = await waitForJob(port, res.body.id);
-      assert.equal(job.error, 'Audio engine failed (1).');
+      assert.equal(job.error, 'Could not create the audio. Please try again.');
       assert.doesNotMatch(job.error, /engine stderr|Once upon/);
     });
 
@@ -466,11 +466,11 @@ describe('default config', () => {
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.14'});
       const job = await waitForJob(port, res.body.id);
       assert.equal(job.state, 'error');
-      assert.match(job.error, /Audio engine failed/);
+      assert.match(job.error, /Could not create the audio/);
     });
   });
 
-  describe('cleanup', () => {
+  describe('cleanup', {skip}, () => {
     test('expired MP3 is deleted and its job forgotten; fresh MP3 stays', async () => {
       const res = await generate(port);
       await waitForJob(port, res.body.id);
@@ -497,7 +497,7 @@ describe('default config', () => {
   });
 });
 
-describe('rate limits (SV_PER_IP_PER_HOUR=2, SV_GLOBAL_PER_HOUR=4)', () => {
+describe('rate limits (SV_PER_IP_PER_HOUR=2, SV_GLOBAL_PER_HOUR=4)', {skip}, () => {
   test('per-IP and global limits count the last X-Forwarded-For entry', async () => {
     const {port} = await startServer({SV_PER_IP_PER_HOUR: '2', SV_GLOBAL_PER_HOUR: '4'});
     const from = xff => ({'x-forwarded-for': xff});
@@ -574,7 +574,7 @@ describe('raw body cap (SV_MAX_CHARS=40000)', () => {
   });
 });
 
-describe('cleanup of failed jobs', () => {
+describe('cleanup of failed jobs', {skip}, () => {
   let port, audioDir, mod;
   const HOURS = 60 * 60 * 1000;
   before(async () => ({port, audioDir, mod} = await startServer()));
@@ -610,7 +610,7 @@ describe('cleanup of failed jobs', () => {
   });
 });
 
-describe('cancel refunds the rate-limit start (SV_PER_IP_PER_HOUR=2, SV_GLOBAL_PER_HOUR=3)', () => {
+describe('cancel refunds the rate-limit start (SV_PER_IP_PER_HOUR=2, SV_GLOBAL_PER_HOUR=3)', {skip}, () => {
   beforeEach(clearFlags);
 
   test('a cancelled start is refunded exactly once, per IP and globally', async () => {
