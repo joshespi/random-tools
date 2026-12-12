@@ -52,7 +52,7 @@ Limits are env vars (defaults shown). The per-IP count includes previews.
 | `SV_GLOBAL_PER_HOUR` | 30 | Requests per hour, all visitors |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before MP3s are deleted |
 | `SV_CPUS` | 2 | CPU cap for the storyvoice container (also sets Kokoro's thread count) |
-| `SV_MEM_LIMIT` | 1536m | Memory cap for the storyvoice container. Measured 2026-12-11 at `SV_CPUS=2`: 20,000-character narrations peaked at 854 MB (Kokoro `am_michael`; Heart and George ~840 MB) and 504 MB (Piper Alan), so this is ~1.5x the Kokoro peak. A 20,000-character Kokoro narration takes ~7-8 minutes. |
+| `SV_MEM_LIMIT` | 1536m | Memory cap for the storyvoice container. Measured 2026-12-11 at `SV_CPUS=2`: 20,000-character narrations peaked at 854 MB (Kokoro `am_michael`; Heart and George ~840 MB) and 504 MB (Piper Alan). A 20,000-character Kokoro narration took about 7–8 minutes. |
 
 To tune, put overrides in a gitignored `.env` next to `docker-compose.yml` on the server, then `docker compose up -d` (no rebuild needed).
 

@@ -189,7 +189,7 @@ A job that fails after it started reports `state: "error"` with a message such a
 
 - Mono, MP3 via `libmp3lame` at quality `-q:a 2` (variable bit rate, roughly 170-210 kbit/s).
 - Sample rate follows the voice: 24000 Hz for Kokoro, the voice's own rate for Piper.
-- One MP3 per job, written to the audio directory as `<job id>.mp3`. A failed or cancelled job leaves no MP3.
+- One MP3 per job. The encoder writes `<job id>.mp3.part` in the audio directory. The server renames it to `<job id>.mp3` after both programs succeed. Only the finished MP3 can be downloaded. A failed or cancelled job leaves no MP3.
 
 ### Generation pipeline
 
@@ -212,7 +212,7 @@ Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` 
 | `SV_GLOBAL_PER_HOUR` | 30 | Starts per rolling hour, all visitors |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before an MP3 is deleted, and before a failed or cancelled job is forgotten |
 | `SV_CPUS` | 2 | Compose only. CPU cap for the sidecar container; also becomes `OMP_NUM_THREADS` |
-| `SV_MEM_LIMIT` | 3g | Compose only. Memory cap for the sidecar container |
+| `SV_MEM_LIMIT` | 1536m | Compose only. Memory cap for the sidecar container |
 | `OMP_NUM_THREADS` | 2 | Kokoro's thread count (set from `SV_CPUS` by compose; Dockerfile default 2) |
 | `SV_ALLOWED_HOSTS` | `storyvoice:43188,127.0.0.1:43188,localhost:43188` | Comma-separated Host header allowlist |
 | `SV_PUBLIC_PREFIX` | `/storyvoice` | Path prefix put in job URLs |
@@ -231,7 +231,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 | --- | --- |
 | Jobs at once | 1 (409 for any other start request, including from the same user) |
 | Per-IP and global rate limits | Rolling one-hour windows, kept in memory, reset when the server restarts |
-| Job timeout | 20 minutes; both programs are killed |
+| Job timeout | 20 minutes. Both programs receive SIGTERM, then SIGKILL if still running after 5 seconds |
 | MP3 retention | `SV_AUDIO_TTL_HOURS`, measured from the file's last write; a sweep runs at start and every 15 minutes, so a file can live up to 15 minutes longer |
 | Failed job retention | `error` and `cancelled` jobs: `SV_AUDIO_TTL_HOURS` after the job finished, by the same sweep |
 | Proxy timeout | Apache `ProxyTimeout 30` seconds per request (polling and the start request are short, so this is not the job timeout) |
@@ -251,9 +251,9 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 
 ### Memory and CPU budget
 
-- The container is capped at `SV_CPUS` CPUs (default 2) and `SV_MEM_LIMIT` (default 3g), so a long narration cannot starve the web container.
+- The container is capped at `SV_CPUS` CPUs (default 2) and `SV_MEM_LIMIT` (default 1536m), so a long narration cannot starve the web container.
 - Kokoro's thread count must match the CPU cap. Without that, the engine sizes itself from the host's cores and runs several times slower under the cap.
-- Audio is streamed, so memory does not grow with narration length. A 20,000-character Kokoro narration peaked around 820 MB before streaming was added; it has not yet been re-measured.
+- The engine streams audio to the encoder as it produces it. On 2026-12-11 at `SV_CPUS=2`, 20,000-character runs peaked at 854 MB for Kokoro Michael, about 840 MB for Kokoro Heart and George, and 504 MB for Piper Alan. The measured Kokoro runs took about 7–8 minutes.
 
 ### Privacy
 
@@ -274,6 +274,6 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 ## Open questions (owner)
 
 - Which voice should be the default? Today it is the first installed one (Kokoro "Heart"), which is slower than Piper.
-- What is the longest narration that must finish inside the 20-minute timeout on the production CPU cap? (A measurement of Kokoro memory and wall time on the production host is still pending.)
+- What is the longest narration that must finish inside the 20-minute timeout on the production CPU cap?
 - Are the privacy promises (no logging of text, TTL deletion) commitments or best effort?
 - Should more languages or voices be in scope?

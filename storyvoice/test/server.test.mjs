@@ -11,6 +11,7 @@ const sandbox = mkdtempSync(path.join(tmpdir(), 'storyvoice-test-'));
 const voicesDir = path.join(sandbox, 'voices');
 const engineLog = path.join(sandbox, 'engine.log');
 const holdFlag = path.join(sandbox, 'hold');
+const ignoreTermFlag = path.join(sandbox, 'ignore-term');
 const failFlag = path.join(sandbox, 'fail');
 const ffmpegFailFlag = path.join(sandbox, 'ffmpeg-fail');
 const ffmpegLog = path.join(sandbox, 'ffmpeg.log');
@@ -31,8 +32,9 @@ before(() => {
   // Fake engine: logs its args and pid, writes some PCM to stdout, then exits, fails, or hangs per the flags.
   writeFileSync(fakePython, `#!${process.execPath}
 const fs = require('node:fs');
-fs.appendFileSync(${JSON.stringify(engineLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (fs.existsSync(${JSON.stringify(ignoreTermFlag)})) process.on('SIGTERM', () => {});
 fs.appendFileSync(${JSON.stringify(pidLog)}, 'engine ' + process.pid + '\\n');
+fs.appendFileSync(${JSON.stringify(engineLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 process.stdout.on('error', () => {});
 process.stdout.write(Buffer.alloc(4800));
 process.stdin.resume();
@@ -48,8 +50,11 @@ else process.stdin.on('end', () => process.exit(0));
 const fs = require('node:fs');
 const out = process.argv[process.argv.length - 1];
 fs.appendFileSync(${JSON.stringify(ffmpegLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (fs.existsSync(${JSON.stringify(holdFlag)})) {
+  fs.writeFileSync(out, 'partial');
+  setInterval(() => {}, 1000);
+}
 fs.appendFileSync(${JSON.stringify(pidLog)}, 'ffmpeg ' + process.pid + '\\n');
-if (fs.existsSync(${JSON.stringify(holdFlag)})) setInterval(() => {}, 1000);
 let bytes = 0;
 process.stdin.on('data', d => { bytes += d.length; });
 process.stdin.on('end', () => {
@@ -118,8 +123,8 @@ const validJob = (overrides = {}) =>
 const generate = (port, overrides, headers) => post(port, '/api/generate', validJob(overrides), headers);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function waitForJob(port, id, isDone = state => ['ready', 'error', 'cancelled'].includes(state)) {
-  for (let i = 0; i < 250; i++) {
+async function waitForJob(port, id, isDone = state => ['ready', 'error', 'cancelled'].includes(state), attempts = 250) {
+  for (let i = 0; i < attempts; i++) {
     const res = await request(port, {path: `/api/jobs/${id}`});
     if (res.status === 200 && isDone(res.body.state)) return res.body;
     await sleep(20);
@@ -154,7 +159,7 @@ const isAlive = pid => {
 
 const argAfter = (args, flag) => args[args.indexOf(flag) + 1];
 const clearFlags = () => {
-  for (const file of [engineLog, holdFlag, failFlag, ffmpegFailFlag, ffmpegLog, pidLog]) rmSync(file, {force: true});
+  for (const file of [engineLog, holdFlag, ignoreTermFlag, failFlag, ffmpegFailFlag, ffmpegLog, pidLog]) rmSync(file, {force: true});
 };
 
 describe('default config', () => {
@@ -327,11 +332,14 @@ describe('default config', () => {
       assert.equal(argAfter(args, '-ar'), '24000');
     });
 
-    test('ffmpeg keeps the existing MP3 codec settings and writes <job>.mp3', async () => {
+    test('ffmpeg keeps the MP3 codec settings and publishes the finished file', async () => {
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.26'});
       assert.equal((await waitForJob(port, res.body.id)).state, 'ready');
       const [args] = readFfmpegCalls();
-      assert.deepEqual(args.slice(-5), ['-codec:a', 'libmp3lame', '-q:a', '2', path.join(audioDir, `${res.body.id}.mp3`)]);
+      const mp3 = path.join(audioDir, `${res.body.id}.mp3`);
+      assert.deepEqual(args.slice(-7), ['-codec:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', mp3 + '.part']);
+      assert.equal(existsSync(mp3 + '.part'), false);
+      assert.equal((await request(port, {path: `/audio/${res.body.id}.mp3`})).status, 200);
     });
 
     test('engine stdout reaches ffmpeg stdin', async () => {
@@ -340,17 +348,35 @@ describe('default config', () => {
       assert.equal(readFileSync(path.join(audioDir, `${res.body.id}.mp3`), 'utf8'), 'mp3:4800');
     });
 
-    test('cancel kills both the engine and ffmpeg', async () => {
+    test('partial audio stays private and cancellation stops both children', async () => {
       writeFileSync(holdFlag, '');
       const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.21'});
       await waitForEngineCalls(1);
       for (let i = 0; i < 250 && !readPids().ffmpeg; i++) await sleep(20);
       const {engine, ffmpeg} = readPids();
       assert.ok(isAlive(engine) && isAlive(ffmpeg));
+      const partial = path.join(audioDir, `${res.body.id}.mp3.part`);
+      assert.equal(existsSync(partial), true);
+      assert.equal((await request(port, {path: `/audio/${res.body.id}.mp3`})).status, 404);
       await post(port, '/api/cancel', {id: res.body.id});
       assert.equal((await waitForJob(port, res.body.id)).state, 'cancelled');
       assert.equal(isAlive(engine), false);
       assert.equal(isAlive(ffmpeg), false);
+      assert.equal(existsSync(partial), false);
+    });
+
+    test('cancel force-stops an engine that ignores SIGTERM', {timeout: 12000}, async t => {
+      writeFileSync(holdFlag, '');
+      writeFileSync(ignoreTermFlag, '');
+      const res = await generate(port, {}, {'x-forwarded-for': '198.51.100.28'});
+      await waitForEngineCalls(1);
+      const {engine} = readPids();
+      t.after(() => { if (isAlive(engine)) process.kill(engine, 'SIGKILL'); });
+      assert.equal(isAlive(engine), true);
+      await post(port, '/api/cancel', {id: res.body.id});
+      const job = await waitForJob(port, res.body.id, state => state === 'cancelled', 450);
+      assert.equal(job.state, 'cancelled');
+      assert.equal(isAlive(engine), false);
     });
 
     test('engine non-zero exit gives state error and leaves no MP3', async () => {
@@ -369,6 +395,7 @@ describe('default config', () => {
       assert.equal(job.state, 'error');
       assert.equal(job.error, 'MP3 encoder failed (1).');
       assert.equal(existsSync(path.join(audioDir, `${res.body.id}.mp3`)), false);
+      assert.equal(existsSync(path.join(audioDir, `${res.body.id}.mp3.part`)), false);
     });
   });
 

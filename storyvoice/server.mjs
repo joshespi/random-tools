@@ -1,5 +1,5 @@
 import http from 'node:http';
-import {readdir, unlink, mkdir, stat} from 'node:fs/promises';
+import {readdir, rename, unlink, mkdir, stat} from 'node:fs/promises';
 import {existsSync, readFileSync, createReadStream} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import path from 'node:path';
@@ -29,14 +29,15 @@ const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/kokoro/ffmpeg run
+const KILL_GRACE_MS = 5000;
 const CLEANUP_EVERY_MS = 15 * MINUTE;
 const MAX_TITLE = 150; // matches the page's maxlength
 const MAX_JOBS_KEPT = 100;
 // Raw JSON body cap: \uXXXX escapes can grow each character up to 12x (two for an emoji), plus room for the other fields.
 const rawBodyLimit = Math.max(450000, maxChars * 12 + 10000);
 const audioTtlMs = ttlHours * HOUR;
-const audioDir = process.env.SV_AUDIO_DIR || path.join(root, 'audio');
-const voicesDir = process.env.SV_VOICES_DIR || path.join(root, 'voices');
+const audioDir = path.resolve(process.env.SV_AUDIO_DIR || path.join(root, 'audio'));
+const voicesDir = path.resolve(process.env.SV_VOICES_DIR || path.join(root, 'voices'));
 
 const KOKORO_MODEL = 'kokoro-v1.0.onnx';
 const KOKORO_VOICES = 'voices-v1.0.bin';
@@ -160,12 +161,22 @@ function sameOrigin(req) {
   return !!expected && originHost === expected;
 }
 
-// Resolves with a child's exit code (null if it could not start); never rejects.
+// Resolves with a child's exit code (null after a signal or spawn failure); never rejects.
 function finished(child) {
   return new Promise(resolve => {
     child.on('error', () => resolve(null));
     child.on('close', code => resolve(code));
   });
+}
+
+function stopChildren(job) {
+  for (const child of job.children) {
+    if (!child.pid || child.killed || child.exitCode !== null || child.signalCode !== null) continue;
+    child.kill();
+    const force = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+    force.unref();
+    child.once('exit', () => clearTimeout(force));
+  }
 }
 
 // Pipes the engine's raw PCM into the encoder. Rejects if either fails, on cancel, or after 20 minutes;
@@ -180,7 +191,7 @@ async function runPipeline(job, engine, encoder) {
   let failure = null;
   const stopAll = () => {
     stopping = true;
-    for (const child of job.children) child.kill();
+    stopChildren(job);
   };
   const timer = setTimeout(() => {
     timedOut = true;
@@ -205,6 +216,7 @@ async function runPipeline(job, engine, encoder) {
 
 async function generate(job, text, voice, speed, pause) {
   const mp3 = path.join(audioDir, job.id + '.mp3');
+  const partial = mp3 + '.part';
   try {
     // Speech and encoding run together, so one phase covers both.
     job.phase = 'Speaking your story';
@@ -234,20 +246,22 @@ async function generate(job, text, voice, speed, pause) {
         args: [
           '-hide_banner', '-loglevel', 'error', '-y',
           '-f', 's16le', '-ar', String(voice.sampleRate), '-ac', '1', '-i', '-',
-          '-codec:a', 'libmp3lame', '-q:a', '2', mp3,
+          '-codec:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', partial,
         ],
       },
     );
+    await rename(partial, mp3);
+    if (job.cancelled) throw new Error('Generation cancelled.');
     job.state = 'ready';
     job.url = publicPrefix + '/audio/' + job.id + '.mp3';
   } catch (e) {
+    await Promise.all([unlink(partial).catch(() => {}), unlink(mp3).catch(() => {})]);
     job.state = job.cancelled ? 'cancelled' : 'error';
-    job.error = e.message;
+    job.error = job.cancelled ? 'Generation cancelled.' : e.message;
     if (job.cancelled && job.start) {
       refundStart(job.start);
       job.start = null;
     }
-    await unlink(mp3).catch(() => {});
   } finally {
     job.finishedAt = Date.now();
     active = null;
@@ -268,13 +282,15 @@ export async function cleanup(now = Date.now()) {
     return;
   }
   for (const name of names) {
-    if (!name.endsWith('.mp3')) continue;
+    const partial = /^[0-9a-f-]{36}\.mp3\.part$/.test(name);
+    if (!partial && !name.endsWith('.mp3')) continue;
+    if (active && (name === active.id + '.mp3' || name === active.id + '.mp3.part')) continue;
     const file = path.join(audioDir, name);
     try {
       const {mtimeMs} = await stat(file);
       if (now - mtimeMs > audioTtlMs) {
         await unlink(file);
-        jobs.delete(name.slice(0, -4));
+        if (!partial) jobs.delete(name.slice(0, -4));
       }
     } catch {}
   }
@@ -364,7 +380,7 @@ export const createServer = () => http.createServer(async (req, res) => {
         const job = jobs.get(body.id);
         if (job && job === active) {
           job.cancelled = true;
-          for (const child of job.children) child.kill();
+          stopChildren(job);
         }
         return json(res, {ok: true});
       }
@@ -378,7 +394,11 @@ export const createServer = () => http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && /^\/audio\/[0-9a-f-]{36}\.mp3$/.test(pathname)) {
-      const file = path.join(audioDir, path.basename(pathname));
+      const name = path.basename(pathname);
+      if (active && name === active.id + '.mp3') {
+        return json(res, {error: 'The requested file was not found.'}, 404);
+      }
+      const file = path.join(audioDir, name);
       const {size} = await stat(file);
       res.writeHead(200, {
         'Content-Type': 'audio/mpeg',
@@ -410,8 +430,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
-      for (const child of active?.children ?? []) child.kill();
-      server.close(() => process.exit());
+      if (active) stopChildren(active);
+      server.close();
     });
   }
 }
