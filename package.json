@@ -2,8 +2,9 @@
   "name": "random-tools",
   "private": true,
   "scripts": {
-    "build": "tailwindcss -i src/assets/input.css -o src/assets/app.css --minify",
-    "watch": "tailwindcss -i src/assets/input.css -o src/assets/app.css --watch"
+    "build": "node scripts/build-words.mjs && tailwindcss -i src/assets/input.css -o src/assets/app.css --minify",
+    "watch": "node scripts/build-words.mjs && tailwindcss -i src/assets/input.css -o src/assets/app.css --watch",
+    "test": "node --test \"tests/js/**/*.test.js\""
   },
   "devDependencies": {
     "tailwindcss": "3.4.17"
