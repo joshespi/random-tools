@@ -1,5 +1,4 @@
 <?php
-$extraHead = '<link href="https://fonts.googleapis.com/css2?family=Anton&display=swap" rel="stylesheet">';
 include 'includes/header.php';
 ?>
 
@@ -14,15 +13,15 @@ include 'includes/header.php';
 
         <div class="flex flex-wrap gap-2">
             <button onclick="setAspect(1000,1000)" data-aspect="1000x1000"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
+                    class="aspect-btn seg-btn px-3 py-1.5 rounded-lg text-sm">
                 Square
             </button>
             <button onclick="setAspect(1200,675)" data-aspect="1200x675"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
+                    class="aspect-btn seg-btn px-3 py-1.5 rounded-lg text-sm">
                 Landscape
             </button>
             <button onclick="setAspect(800,1000)" data-aspect="800x1000"
-                    class="aspect-btn px-3 py-1.5 border rounded-lg text-sm transition-colors bg-raised border-edge-strong text-ink-dim">
+                    class="aspect-btn seg-btn px-3 py-1.5 rounded-lg text-sm">
                 Portrait
             </button>
         </div>
@@ -35,13 +34,13 @@ include 'includes/header.php';
         </div>
 
         <div class="flex flex-wrap gap-2">
-            <label class="cursor-pointer px-3 py-1.5 btn-secondary text-xs text-muted transition-colors">
+            <label class="cursor-pointer btn-xs">
                 Upload background
                 <input type="file" accept="image/*" class="hidden" onchange="handleUpload(event)">
             </label>
             <span class="px-1 py-1.5 text-xs text-subtle self-center">or paste / drop an image</span>
             <button onclick="resetAll()"
-                    class="px-3 py-1.5 btn-ghost">
+                    class="btn-ghost">
                 Reset
             </button>
         </div>
@@ -52,15 +51,15 @@ include 'includes/header.php';
 
         <div class="flex flex-wrap gap-2">
             <button onclick="addTextLayer('top')"
-                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
+                    class="btn-sm">
                 + Top text
             </button>
             <button onclick="addTextLayer('bottom')"
-                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
+                    class="btn-sm">
                 + Bottom text
             </button>
             <button onclick="addTextLayer('center')"
-                    class="px-3 py-1.5 btn-secondary text-sm text-ink-dim transition-colors">
+                    class="btn-sm">
                 + Text
             </button>
         </div>
@@ -146,9 +145,7 @@ function setAspect(w, h) {
 
 function highlightAspect() {
     const buttons = document.querySelectorAll('.aspect-btn');
-    setActiveButton(buttons, b => b.dataset.aspect === currentAspect,
-        ['bg-accent-solid', 'border-accent-solid', 'text-white'],
-        ['bg-raised', 'border-edge-strong', 'text-ink-dim']);
+    setActiveButton(buttons, b => b.dataset.aspect === currentAspect);
 }
 
 function drawCover(ctx, img, w, h) {
@@ -310,6 +307,13 @@ function getCanvasPos(e) {
     };
 }
 
+// Repaints the canvas and both side panels after selection or layer changes.
+function refresh() {
+    redraw();
+    renderLayerList();
+    updateEditorPanel();
+}
+
 function onPointerDown(e) {
     const pos = getCanvasPos(e);
     const ctx = canvas.getContext('2d');
@@ -323,9 +327,7 @@ function onPointerDown(e) {
     } else {
         selectedId = null;
     }
-    redraw();
-    renderLayerList();
-    updateEditorPanel();
+    refresh();
 }
 
 function onPointerMove(e) {
@@ -370,24 +372,20 @@ function addTextLayer(preset) {
     };
     layers.push(layer);
     selectedId = layer.id;
-    redraw();
-    renderLayerList();
-    updateEditorPanel();
+    refresh();
 }
 
 function selectLayer(id) {
     selectedId = id;
-    redraw();
-    renderLayerList();
-    updateEditorPanel();
+    refresh();
+    // refresh() rebuilds the list, so put keyboard focus back on the selected row.
+    document.querySelector(`#layerList button[aria-pressed="true"]`)?.focus();
 }
 
 function deleteLayer(id) {
     layers = layers.filter(l => l.id !== id);
     if (selectedId === id) selectedId = null;
-    redraw();
-    renderLayerList();
-    updateEditorPanel();
+    refresh();
 }
 
 function updateLayer(field, value) {
@@ -398,8 +396,7 @@ function updateLayer(field, value) {
     redraw();
     if (field === 'text') renderLayerList();
     if (field === 'align') {
-        setActiveButton(document.querySelectorAll('.align-btn'), b => b.dataset.align === value,
-            ALIGN_ACTIVE, ALIGN_INACTIVE);
+        setActiveButton(document.querySelectorAll('.align-btn'), b => b.dataset.align === value);
     }
 }
 
@@ -410,19 +407,16 @@ function renderLayerList() {
         return;
     }
     el.innerHTML = layers.map(l => `
-        <div onclick="selectLayer('${l.id}')"
-             class="flex items-center gap-2 px-4 py-2.5 cursor-pointer transition-colors ${l.id === selectedId ? 'bg-raised/60' : 'hover:bg-raised/30'}">
-            <span class="flex-1 text-sm text-ink-soft truncate">${escHtml(l.text.split('\n')[0] || '(empty)')}</span>
-            <button onclick="event.stopPropagation(); deleteLayer('${l.id}')"
+        <div class="flex items-center gap-2 pr-4 transition-colors ${l.id === selectedId ? 'bg-raised/60' : 'hover:bg-raised/30'}">
+            <button type="button" onclick="selectLayer('${l.id}')" aria-pressed="${l.id === selectedId}"
+                    class="flex-1 min-w-0 w-full text-left pl-4 py-2.5 text-sm text-ink-soft truncate cursor-pointer">${escHtml(l.text.split('\n')[0] || '(empty)')}</button>
+            <button type="button" onclick="deleteLayer('${l.id}')" aria-label="Delete layer"
                     class="w-7 h-7 flex items-center justify-center text-subtle hover:text-red-500 hover:bg-red-950/30 rounded transition-colors text-sm">
                 &#x2715;
             </button>
         </div>
     `).join('');
 }
-
-const ALIGN_ACTIVE   = ['bg-accent-solid', 'border-accent-solid', 'text-white'];
-const ALIGN_INACTIVE = ['bg-raised', 'border-edge-strong', 'text-muted'];
 
 function updateEditorPanel() {
     const el = document.getElementById('editorPanel');
@@ -436,7 +430,7 @@ function updateEditorPanel() {
             <div>
                 <label class="eyebrow">Text</label>
                 <textarea rows="2" oninput="updateLayer('text', this.value)"
-                          class="mt-1 w-full field rounded-lg px-3 py-1.5 text-sm text-ink resize-none">${escHtml(layer.text)}</textarea>
+                          class="mt-1 input py-1.5 resize-none">${escHtml(layer.text)}</textarea>
             </div>
             <div class="flex items-center gap-3">
                 <label class="eyebrow w-16 shrink-0">Size</label>
@@ -456,8 +450,8 @@ function updateEditorPanel() {
             <div class="flex items-center gap-2">
                 <span class="eyebrow mr-1">Align</span>
                 ${['left', 'center', 'right'].map(a => `
-                    <button onclick="updateLayer('align', '${a}')" data-align="${a}"
-                            class="align-btn px-3 py-1 rounded-lg text-xs border transition-colors hover:text-ink-soft ${(layer.align === a ? ALIGN_ACTIVE : ALIGN_INACTIVE).join(' ')}">
+                    <button onclick="updateLayer('align', '${a}')" data-align="${a}" aria-pressed="${layer.align === a}"
+                            class="align-btn seg-btn px-3 py-1 rounded-lg text-xs text-muted hover:text-ink-soft">
                         ${a}
                     </button>
                 `).join('')}
@@ -474,18 +468,41 @@ function loadImageFile(file) {
         showToast('Please choose an image file.', 'error');
         return;
     }
-    const reader = new FileReader();
-    reader.onload = e => {
-        const img = new Image();
-        img.onload = () => {
-            bgImage = img;
-            bg = { id: null, type: 'image' };
-            redraw();
-            renderTemplateGrid();
-        };
-        img.src = e.target.result;
+    const useImage = src => {
+        bgImage = downscaleForExport(src);
+        bg = { id: null, type: 'image' };
+        redraw();
+        renderTemplateGrid();
     };
-    reader.readAsDataURL(file);
+    const fail = () => showToast('That image could not be opened.', 'error');
+    const viaImageElement = () => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => { URL.revokeObjectURL(url); useImage(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); fail(); };
+        img.src = url;
+    };
+    if (typeof createImageBitmap === 'function') {
+        createImageBitmap(file).then(useImage, viaImageElement);
+    } else {
+        viaImageElement();
+    }
+}
+
+// Largest canvas dimension the page can export (the 1200x675 aspect).
+const MAX_EXPORT_SIZE = 1200;
+
+// Cached copy sized so drawCover never upscales at any export aspect (short side >= MAX_EXPORT_SIZE),
+// so drag redraws don't rescale a full-resolution photo every frame. Returns the source if already small.
+function downscaleForExport(src) {
+    const scale = MAX_EXPORT_SIZE / Math.min(src.width, src.height);
+    if (scale >= 1) return src;
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.width * scale));
+    c.height = Math.max(1, Math.round(src.height * scale));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    if (src.close) src.close();
+    return c;
 }
 
 function handleUpload(event) {
@@ -499,8 +516,11 @@ document.addEventListener('paste', e => {
 });
 
 // Page-wide so a near miss doesn't make the browser open the image and leave the page.
-document.addEventListener('dragover', e => e.preventDefault());
+// Text dragged into a text field keeps the browser default, so it still inserts.
+const isNativeTextDrop = e => isTypingTarget(e.target) && ![...(e.dataTransfer?.types || [])].includes('Files');
+document.addEventListener('dragover', e => { if (!isNativeTextDrop(e)) e.preventDefault(); });
 document.addEventListener('drop', e => {
+    if (isNativeTextDrop(e)) return;
     e.preventDefault();
     const file = e.dataTransfer.files[0];
     if (file) loadImageFile(file);
@@ -528,10 +548,8 @@ async function resetAll() {
     bgImage = null;
     layers = [];
     selectedId = null;
-    redraw();
     renderTemplateGrid();
-    renderLayerList();
-    updateEditorPanel();
+    refresh();
 }
 
 function memeFilename() {
@@ -550,9 +568,7 @@ function downloadMeme() {
 
 renderTemplateGrid();
 highlightAspect();
-renderLayerList();
-updateEditorPanel();
-redraw();
+refresh();
 if (document.fonts) {
     document.fonts.load('160px Anton').then(() => { fontGen++; redraw(); }).catch(() => {});
 }

@@ -2,7 +2,7 @@
 
 Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in your browser (Storyvoice is the exception, see below).
 
-- **Weighted Picker** — Options with weights and day-of-week bonuses. Optional decay (recent picks lose weight, then recover) and distance weighting from a chosen starting point. Named sets saved to localStorage with JSON import/export and CSV import.
+- **Weighted Picker** — Options with weights and day-of-week bonuses. Optional decay (recent picks lose weight, then recover) and distance weighting from a chosen starting point. Named sets saved to localStorage with JSON import/export and CSV import. See [docs/specs/picker.md](docs/specs/picker.md).
 - **Passphrase Generator** — Word-based passphrases from the 7,776-word EFF pool. Configurable count, delimiter, capitalisation, appended number/symbol.
 - **Key Generator** — Random keys and secrets (base64, base64url, hex, UUID v4) with custom length and prefix. Presets for Laravel `APP_KEY`, JWT secrets and more.
 - **Tip Calculator** — Bill, tip percentage and split, with optional round-to-whole-dollar per person.
@@ -16,10 +16,20 @@ The app is installable as a PWA and works offline once visited (service worker i
 ## Run
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
-Open [http://localhost:8083](http://localhost:8083). `src/` is volume-mounted — PHP edits reflect immediately.
+Open [http://localhost:8083](http://localhost:8083). This serves the copy of `src/` baked into the image, CSS included.
+
+For development, mount `src/` live and rebuild the CSS as you edit:
+
+```bash
+npm install     # first time
+docker compose -f docker-compose.yml -f compose.dev.yml up -d --build
+npm run watch   # leave running; the mount hides the image's built app.css
+```
+
+PHP edits then reflect immediately.
 
 ## Deploy
 
@@ -28,14 +38,13 @@ CI checks every PR and push. A deploy runs automatically when the checks pass an
 To deploy by hand, on the server, from the repo:
 
 ```bash
-scripts/deploy.sh            # git pull, stamp version, docker compose up -d
+scripts/deploy.sh            # git pull, docker compose up -d --build
 scripts/deploy.sh --no-pull  # deploy what's checked out
-scripts/deploy.sh --rebuild  # force an image rebuild
 scripts/deploy.sh --rollback # undo a failed deploy that moved the code
 DEPLOY_REF=v1.2.0 scripts/deploy.sh  # deploy a tag or commit (detached checkout)
 ```
 
-The script writes the short commit hash to `src/VERSION` (gitignored). That hash is the app version: it's shown in the footer, busts the CSS cache, and is passed to the service worker (`/sw.js?v=<hash>`), so every deploy installs a fresh worker and cache. Without the file (local dev) the version is `dev-<app.css mtime>`.
+Every deploy rebuilds the images (layer-cached) and passes the short commit hash as the web image's `VERSION` build arg (from `APP_VERSION`, see `docker-compose.yml`), which bakes it into `/var/www/html/VERSION`. That hash is the app version: it's shown in the footer, busts the CSS cache, and is passed to the service worker (`/sw.js?v=<hash>`), so every deploy installs a fresh worker and cache. Without it (local dev) the version is `dev-<app.css mtime>`. Apache sends `Cache-Control: immutable` for `/assets/` files requested with `?v=`.
 
 ### Storyvoice
 
@@ -58,14 +67,12 @@ If the public server sits behind another proxy or CDN (e.g. Cloudflare), Apache 
 
 ## Styles
 
-Tailwind is compiled to `src/assets/app.css`, which is committed so Docker needs no Node. After changing classes in any PHP file:
+Tailwind is compiled to `src/assets/app.css` (gitignored). The web image builds it in a Node stage, so nothing needs committing. For the dev setup above:
 
 ```bash
 npm install     # first time
 npm run build   # or: npm run watch
 ```
-
-CI fails if `app.css` wasn't rebuilt and committed.
 
 ## Structure
 
@@ -73,7 +80,7 @@ CI fails if `app.css` wasn't rebuilt and committed.
 src/
 ├── assets/
 │   ├── input.css      # Tailwind entry + global styles
-│   └── app.css        # built output (committed)
+│   └── app.css        # built output (gitignored; built in the image)
 ├── includes/
 │   ├── pages.php      # page registry: nav label, title, subtitle, card description
 │   ├── header.php     # head, nav, page heading, shared JS helpers

@@ -1,6 +1,5 @@
 <?php
-$field = 'w-full field rounded-lg px-3 py-2 text-sm text-ink placeholder-subtle';
-$maxTitle = 150;        // the server rejects longer titles (MAX_TITLE in storyvoice/server.mjs)
+$maxTitle = 150;        // the title only labels the result here; it isn't sent to the server
 $previewChars = 500;    // "Try the opening first" reads about this much
 $maxImportBytes = 400000;
 include 'includes/header.php';
@@ -13,23 +12,23 @@ include 'includes/header.php';
         <div class="panel p-5 space-y-3">
             <div class="flex items-center justify-between">
                 <div class="eyebrow">Your story</div>
-                <button type="button" id="importBtn" class="btn-ghost px-3 py-1.5">Import .txt</button>
+                <button type="button" id="importBtn" class="btn-ghost">Import .txt</button>
                 <input type="file" id="fileInput" accept=".txt,text/plain" class="hidden">
             </div>
             <div>
                 <label for="title" class="block text-sm text-muted mb-2">Chapter title</label>
                 <input id="title" type="text" maxlength="<?= $maxTitle ?>" placeholder="Give this chapter a title…"
-                       class="<?= $field ?>">
+                       class="input">
             </div>
             <div>
                 <label for="story" class="block text-sm text-muted mb-2">Story text</label>
                 <textarea id="story" rows="14" placeholder="Paste your story or chapter here."
-                          class="<?= $field ?>"></textarea>
+                          class="input"></textarea>
             </div>
             <div class="flex items-center justify-between gap-3">
                 <span id="count" class="text-xs font-mono text-subtle"></span>
                 <div class="flex gap-2">
-                    <button type="button" id="sampleBtn" class="btn-ghost px-3 py-1.5">Sample story</button>
+                    <button type="button" id="sampleBtn" class="btn-ghost">Sample story</button>
                     <button type="button" id="saveBtn" class="btn-secondary px-3 py-1.5 text-xs text-ink-dim">Save draft</button>
                 </div>
             </div>
@@ -43,7 +42,7 @@ include 'includes/header.php';
 
             <div>
                 <label for="voice" class="block text-sm text-muted mb-2">Narrator</label>
-                <select id="voice" class="<?= $field ?>">
+                <select id="voice" class="input">
                     <option>Loading voices…</option>
                 </select>
                 <p id="voiceDesc" class="text-xs text-subtle mt-1.5"></p>
@@ -75,7 +74,7 @@ include 'includes/header.php';
 
             <div id="statusBox" role="status" class="hidden flex items-center justify-between gap-3 rounded-lg border border-edge-strong bg-sunken px-3 py-2">
                 <span id="status" class="text-sm text-ink-soft"></span>
-                <button type="button" id="cancelBtn" class="btn-ghost px-3 py-1.5">Cancel</button>
+                <button type="button" id="cancelBtn" class="btn-ghost">Cancel</button>
             </div>
         </div>
 
@@ -95,12 +94,16 @@ include 'includes/header.php';
 
 <script>
 const API = '/storyvoice/api';
+// MP3s are served beside the API; /api/jobs/:id returns just the file name.
+const AUDIO = '/storyvoice/audio/';
 const DRAFT_KEY = 'storyvoice-draft';
 const MAX_TITLE = <?= $maxTitle ?>, PREVIEW_CHARS = <?= $previewChars ?>, MAX_IMPORT_BYTES = <?= $maxImportBytes ?>;
 const SAMPLE = 'The last light in the valley belonged to a house that nobody remembered building.\n\nMara stopped at the gate. In her pocket, the brass key had begun to warm. Somewhere beyond the dark windows, a piano played three uncertain notes, then waited.\n\nShe had walked this road a hundred times. Tonight, for the first time, it seemed to be waiting for her.';
 const $ = id => document.getElementById(id);
 
 let voices = [], maxChars = 20000, ttlHours = 24, job = null, poll = null, working = false, pollFails = 0, draftTimer = null;
+// Set when Cancel is clicked before /generate has returned a job id.
+let cancelPending = false;
 
 const ttlLabel = () => `${ttlHours} hour${ttlHours === 1 ? '' : 's'}`;
 
@@ -163,12 +166,13 @@ function done() {
 function showResult(data, info) {
     $('audioTitle').textContent = info.title;
     $('audioSub').textContent = `${info.voice} · ${info.sample ? 'Opening sample' : 'Full passage'} · Deleted after ${ttlLabel()}`;
+    const url = AUDIO + encodeURIComponent(data.audio);
     const audio = $('audio');
-    audio.src = data.url;
+    audio.src = url;
     audio.hidden = false;
     audio.load();
     const dl = $('downloadLink');
-    dl.href = data.url;
+    dl.href = url;
     dl.download = (info.title.replace(/[^a-z0-9 -]/gi, '').trim() || 'story') + (info.sample ? '-sample' : '') + '.mp3';
     dl.classList.remove('hidden');
 }
@@ -177,13 +181,13 @@ async function check(id, info) {
     try {
         const data = await api('/jobs/' + encodeURIComponent(id));
         pollFails = 0;
-        if (data.status === 'ready') { showResult(data, info); done(); return; }
-        if (data.status === 'error' || data.status === 'cancelled') {
+        if (data.state === 'ready') { showResult(data, info); done(); return; }
+        if (data.state === 'error' || data.state === 'cancelled') {
             done();
-            if (data.status === 'error') showToast(data.error || 'Narration failed.', 'error');
+            if (data.state === 'error') showToast(data.error || 'Narration failed.', 'error');
             return;
         }
-        $('status').textContent = data.status + '… Longer chapters can take a few minutes.';
+        $('status').textContent = data.phase + '… Longer chapters can take a few minutes.';
         poll = setTimeout(() => check(id, info), 1000);
     } catch (e) {
         if (++pollFails < 3) { poll = setTimeout(() => check(id, info), 2000); return; }
@@ -195,7 +199,8 @@ async function check(id, info) {
 // The first PREVIEW_CHARS characters, cut at a sentence end if one is far enough in, else at a word.
 function openingOf(text) {
     const opening = text.slice(0, PREVIEW_CHARS);
-    const sentenceEnd = Math.max(opening.lastIndexOf('. '), opening.lastIndexOf('! '), opening.lastIndexOf('? '));
+    // A sentence ends at . ! or ? followed by any whitespace, including a newline.
+    const sentenceEnd = [...opening.matchAll(/[.!?](?=\s)/g)].at(-1)?.index ?? -1;
     if (sentenceEnd > 150) return opening.slice(0, sentenceEnd + 1);
     const wordEnd = opening.lastIndexOf(' ');
     return wordEnd > 0 ? opening.slice(0, wordEnd) : opening;
@@ -203,6 +208,7 @@ function openingOf(text) {
 
 async function generate(isSample) {
     working = true;
+    cancelPending = false;
     pollFails = 0;
     updateControls();
     $('statusBox').classList.remove('hidden');
@@ -216,10 +222,11 @@ async function generate(isSample) {
         let text = $('story').value;
         if (isSample && text.length > PREVIEW_CHARS) text = openingOf(text);
         const data = await api('/generate', {
-            text, title: info.title, voice: $('voice').value,
+            text, voice: $('voice').value,
             speed: Number($('speed').value), pause: Number($('pause').value),
         });
         job = data.id;
+        if (cancelPending) api('/cancel', { id: job }).catch(() => {});
         check(job, info);
     } catch (e) {
         done();
@@ -246,6 +253,10 @@ $('importBtn').onclick = () => $('fileInput').click();
 $('fileInput').onchange = async () => {
     const file = $('fileInput').files[0];
     if (!file) return;
+    if ($('story').value && !await confirmAction('Replace your current text with this file?', 'Replace')) {
+        $('fileInput').value = '';
+        return;
+    }
     if (file.size > MAX_IMPORT_BYTES) {
         showToast(`Please choose a .txt file smaller than ${Math.round(MAX_IMPORT_BYTES / 1000)} KB.`, 'error');
     } else {
@@ -262,7 +273,10 @@ $('fileInput').onchange = async () => {
 $('generateBtn').onclick = () => generate(false);
 $('previewBtn').onclick = () => generate(true);
 $('cancelBtn').onclick = async () => {
-    if (!job) return;
+    if (!job) {
+        if (working) { cancelPending = true; $('status').textContent = 'Cancelling…'; }
+        return;
+    }
     try { await api('/cancel', { id: job }); $('status').textContent = 'Cancelling…'; }
     catch (e) { showToast(e.message, 'error'); }
 };

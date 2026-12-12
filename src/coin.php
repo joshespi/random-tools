@@ -43,7 +43,7 @@ include 'includes/header.php';
                 </div>
             </div>
             <button onclick="resetTally()"
-                    class="w-full mt-4 px-3 py-1.5 btn-ghost">
+                    class="w-full mt-4 btn-ghost">
                 Reset tally
             </button>
         </div>
@@ -59,33 +59,6 @@ include 'includes/header.php';
     </div>
 </div>
 
-<style>
-    .coin-stage { display: flex; align-items: center; justify-content: center; padding: 1.25rem 0; perspective: 1000px; }
-    .coin-toss  { width: 128px; height: 128px; }
-    .coin {
-        width: 128px; height: 128px; position: relative;
-        transform-style: preserve-3d;
-        transition: transform 1.05s cubic-bezier(.33,0,.2,1);
-    }
-    .coin-face {
-        position: absolute; inset: 0; border-radius: 9999px;
-        display: flex; align-items: center; justify-content: center;
-        font-weight: 800; font-size: 2.75rem;
-        backface-visibility: hidden; -webkit-backface-visibility: hidden;
-        border: 3px solid rgba(255,255,255,0.08);
-        box-shadow: 0 6px 18px rgba(0,0,0,.5), inset 0 0 0 2px rgba(255,255,255,.04);
-    }
-    .coin-front { background: radial-gradient(circle at 35% 30%, var(--metal), var(--metal-dark) 70%); color: var(--ink); }
-    .coin-back  { background: radial-gradient(circle at 35% 30%, var(--bronze), var(--bronze-dark) 70%); color: var(--bronze-ink); transform: rotateY(180deg); }
-
-    .coin-toss.tossing { animation: coinArc 1.05s cubic-bezier(.33,.66,.66,1) 1; }
-    @media (prefers-reduced-motion: reduce) { .coin-toss.tossing { animation: none; } }
-    @keyframes coinArc {
-        0%   { transform: translateY(0); }
-        40%  { transform: translateY(-26px); }
-        100% { transform: translateY(0); }
-    }
-</style>
 
 <script>
 const STORAGE_KEY = 'randomizer_coin_v1';
@@ -100,6 +73,13 @@ function saveState() {
 }
 
 let state = loadJSON(STORAGE_KEY, p => p && typeof p.heads === 'number', defaultState);
+{
+    // Older or hand-edited storage may lack fields; fill them from defaults.
+    const d = defaultState();
+    state = { ...d, ...state };
+    if (!state.streak || typeof state.streak !== 'object') state.streak = d.streak;
+    if (!Array.isArray(state.history)) state.history = [];
+}
 let coinRotation = 0;
 
 const flipBtn         = document.getElementById('flipBtn');
@@ -115,7 +95,7 @@ const streakLabelEl   = document.getElementById('streakLabel');
 function doFlip() {
     flipBtn.disabled = true;
 
-    const result = Math.random() < 0.5 ? 'H' : 'T';
+    const result = randInt(2) === 0 ? 'H' : 'T';
 
     const spins = 4 + Math.floor(Math.random() * 2);
     const mod = coinRotation % 360;
@@ -129,7 +109,7 @@ function doFlip() {
     void tossEl.offsetWidth;
     tossEl.classList.add('tossing');
 
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const reduceMotion = prefersReducedMotion();
     setTimeout(() => finishFlip(result), reduceMotion ? 50 : 1100);
 }
 
@@ -175,7 +155,10 @@ function renderFlipHistory() {
 }
 
 async function resetTally() {
+    // A flip in progress would write its result into the fresh tally.
+    if (flipBtn.disabled) return;
     if (!await confirmAction('Reset tally, streak, and history?', 'Reset')) return;
+    if (flipBtn.disabled) return;
     state = defaultState();
     saveState();
     renderTally();

@@ -1,6 +1,4 @@
 <?php
-include 'includes/words.php';
-
 $wordCount   = 4;
 $delimiter   = 'symbol';
 $customDelim = '';
@@ -43,7 +41,7 @@ include 'includes/header.php';
             <div>
                 <label for="delimSelect" class="block text-sm text-muted mb-2">Delimiter</label>
                 <select name="delimiter" id="delimSelect" onchange="toggleCustom(this.value)"
-                        class="w-full field rounded-lg px-3 py-2 text-sm text-ink">
+                        class="input">
                     <?php foreach ($delimOptions as $val => $label): ?>
                         <option value="<?= htmlspecialchars($val) ?>" <?= $delimiter === $val ? 'selected' : '' ?>>
                             <?= htmlspecialchars($label) ?>
@@ -53,7 +51,7 @@ include 'includes/header.php';
                 <input type="text" name="custom_delim" id="customDelimInput"
                        value="<?= htmlspecialchars($customDelim) ?>"
                        placeholder="e.g.  ::  or  ~" aria-label="Custom delimiter"
-                       class="mt-2 w-full field rounded-lg px-3 py-2 text-sm text-ink placeholder-subtle <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
+                       class="mt-2 input <?= $delimiter === 'custom' ? '' : 'hidden' ?>">
             </div>
 
             <div>
@@ -86,20 +84,21 @@ include 'includes/header.php';
             <div>
                 <label for="quantity" class="block text-sm text-muted mb-2">How many</label>
                 <input type="number" id="quantity" name="quantity" min="1" max="20" value="<?= $quantity ?>"
-                       class="w-full field rounded-lg px-3 py-2 text-sm text-ink">
+                       class="input">
             </div>
         </div>
 
-        <button type="button" id="rerollBtn"
-                class="w-full py-3.5 btn-cta text-lg">
+        <button type="button" id="rerollBtn" disabled
+                class="w-full py-3.5 btn-cta text-lg disabled:opacity-50 disabled:cursor-not-allowed">
             Re-roll
         </button>
     </form>
 
     <div class="lg:col-span-3 order-first lg:order-none">
+        <div id="phraseError" class="hidden panel px-4 py-3 mb-2 text-sm text-yellow-600" role="alert"></div>
         <div id="phraseList" class="space-y-2"></div>
         <div class="mt-3 text-xs text-subtle font-mono flex flex-wrap gap-x-4 gap-y-1">
-            <span>pool: <?= count($WORDS) ?> words</span>
+            <span id="poolSize">pool: loading…</span>
             <span id="entropySummary"></span>
             <span>click a passphrase to select all</span>
         </div>
@@ -107,20 +106,8 @@ include 'includes/header.php';
 </div>
 
 <script>
-const WORDS   = <?= json_encode($WORDS) ?>;
+let WORDS     = [];
 const SYMBOLS = ['!','@','#','$','%','^','&','*'];
-const POOL    = WORDS.length;
-
-function rand(n) {
-    const max = Math.floor(0x100000000 / n) * n;
-    const buf = new Uint32Array(1);
-    let x;
-    do {
-        crypto.getRandomValues(buf);
-        x = buf[0];
-    } while (x >= max);
-    return x % n;
-}
 
 function getSettings() {
     const f = document.getElementById('phraseForm');
@@ -140,16 +127,16 @@ function applyCase(word, mode, isFirst) {
     const lower = word.toLowerCase();
     if (mode === 'title')  return lower.charAt(0).toUpperCase() + lower.slice(1);
     if (mode === 'camel')  return isFirst ? lower : lower.charAt(0).toUpperCase() + lower.slice(1);
-    if (mode === 'random') return rand(2) ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+    if (mode === 'random') return randInt(2) ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
     return lower;
 }
 
 function buildPhrase(s) {
-    const want = Math.min(s.count, POOL);
+    const want = Math.min(s.count, WORDS.length);
     const picked = [];
     const used = new Set();
     while (picked.length < want) {
-        const i = rand(POOL);
+        const i = randInt(WORDS.length);
         if (used.has(i)) continue;
         used.add(i);
         picked.push(applyCase(WORDS[i], s.caseMode, picked.length === 0));
@@ -159,8 +146,8 @@ function buildPhrase(s) {
     if (s.delimiter === 'symbol' || s.delimiter === 'number') {
         const parts = [];
         const sep = s.delimiter === 'symbol'
-            ? () => SYMBOLS[rand(SYMBOLS.length)]
-            : () => String(rand(10));
+            ? () => SYMBOLS[randInt(SYMBOLS.length)]
+            : () => String(randInt(10));
         picked.forEach((w, j) => {
             parts.push(w);
             if (j < picked.length - 1) parts.push(sep());
@@ -170,14 +157,14 @@ function buildPhrase(s) {
         phrase = picked.join(s.delimiter === 'custom' ? s.customDelim : s.delimiter);
     }
 
-    if (s.appendNum) phrase += String(10 + rand(90));
-    if (s.appendSym) phrase += SYMBOLS[rand(SYMBOLS.length)];
+    if (s.appendNum) phrase += String(10 + randInt(90));
+    if (s.appendSym) phrase += SYMBOLS[randInt(SYMBOLS.length)];
 
     return phrase;
 }
 
 function entropyBits(s) {
-    let bits = s.count * Math.log2(POOL);
+    let bits = s.count * Math.log2(WORDS.length);
     if (s.delimiter === 'number') bits += (s.count - 1) * Math.log2(10);
     if (s.delimiter === 'symbol') bits += (s.count - 1) * Math.log2(SYMBOLS.length);
     if (s.caseMode === 'random')  bits += s.count;
@@ -194,6 +181,7 @@ function strengthLabel(bits) {
 }
 
 function render() {
+    if (!WORDS.length) return;
     const s = getSettings();
     const list = document.getElementById('phraseList');
     const phrases = [];
@@ -219,22 +207,6 @@ function toggleCustom(val) {
     const el = document.getElementById('customDelimInput');
     el.classList.toggle('hidden', val !== 'custom');
     if (val === 'custom') el.focus();
-    render();
-}
-
-function copyText(btn, text) {
-    const flash = (label, cls) => {
-        const orig = btn.textContent;
-        btn.textContent = label;
-        btn.classList.add(...cls);
-        setTimeout(() => {
-            btn.textContent = orig;
-            btn.classList.remove(...cls);
-        }, 1500);
-    };
-    copyToClipboard(text)
-        .then(() => flash('copied', ['text-accent', 'border-accent-deep']))
-        .catch(() => flash('press Ctrl+C', ['text-yellow-600']));
 }
 
 const SETTINGS_KEY = 'randomizer_passphrase_v1';
@@ -268,7 +240,26 @@ document.getElementById('phraseForm').addEventListener('input', () => { saveSett
 document.getElementById('rerollBtn').addEventListener('click', render);
 
 restoreSettings();
-render();
+
+// The word list is a static file (built from includes/words.php), so the browser can cache it between visits.
+fetch('/assets/words.json?v=<?= rawurlencode($appVersion) ?>')
+    .then(r => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+    })
+    .then(list => {
+        if (!Array.isArray(list) || !list.length) throw new Error('empty word list');
+        WORDS = list;
+        document.getElementById('poolSize').textContent = `pool: ${WORDS.length} words`;
+        document.getElementById('rerollBtn').disabled = false;
+        render();
+    })
+    .catch(() => {
+        document.getElementById('poolSize').textContent = 'pool: unavailable';
+        const err = document.getElementById('phraseError');
+        err.textContent = 'Could not load the word list. Check your connection and reload the page.';
+        err.classList.remove('hidden');
+    });
 </script>
 
 <?php include 'includes/footer.php'; ?>

@@ -1,10 +1,12 @@
 services:
   web:
-    build: .
+    build:
+      context: .
+      args:
+        # scripts/deploy.sh sets APP_VERSION to the short commit hash.
+        VERSION: ${APP_VERSION:-}
     ports:
       - "8083:80"
-    volumes:
-      - ./src:/var/www/html
     depends_on: [storyvoice]
     restart: unless-stopped
 

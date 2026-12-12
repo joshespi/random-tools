@@ -9,10 +9,10 @@
   - Page `src/storyvoice.php`: paste or import text, pick a narrator, set speed and pause, preview the first ~500 characters or narrate the whole passage, then play/download an MP3. Drafts are saved in localStorage.
   - Sidecar `storyvoice/server.mjs` (Node, only reachable from the `web` container through Apache at `/storyvoice/api/` and `/storyvoice/audio/`):
     - `GET /api/status`: installed voices (`id`, `name`, `description`), busy flag, `maxChars`, `ttlHours`.
-    - `POST /api/generate`: validates text (1..`SV_MAX_CHARS`), voice (must be installed), speed 0.65–1.5, pause 0–2 s, title ≤150 chars. One job at a time (409 when busy). Per-IP and global hourly rate limits (429). Returns a job id.
+    - `POST /api/generate`: validates text (1..`SV_MAX_CHARS`), voice (must be installed), speed 0.65–1.5, and pause 0–2 s. One job at a time (409 when busy). Per-IP and global hourly rate limits (429). Returns a job id. The optional title stays in the browser.
     - Job polling, cancel, and MP3 serving; MP3s are deleted after `SV_AUDIO_TTL_HOURS`.
     - Guards: Host allowlist, Origin/X-Forwarded-Host CSRF check, JSON-only, raw body cap, 20-minute job timeout.
-  - Engines: Kokoro (`storyvoice/kokoro_tts.py`, voices af_heart, af_bella, bf_emma) and Piper (lessac, alan). Text goes to the engine, WAV is converted to MP3 with ffmpeg.
+  - Engines: Kokoro (`storyvoice/kokoro_tts.py`, voices af_heart, af_bella, bf_emma) and Piper (lessac, alan). Each engine streams raw PCM into ffmpeg for MP3 encoding.
   - Resource caps: `SV_CPUS` (also Kokoro's thread count via `OMP_NUM_THREADS`), `SV_MEM_LIMIT`.
 - **Where the spec should live:** `docs/storyvoice-spec.md` (linked from the README's Storyvoice section).
 - **What it should cover:**
@@ -20,7 +20,7 @@
   - Inputs/outputs: API endpoints, request/response shapes, error codes and messages, MP3 format.
   - Constraints: limits and their env vars, rate limits, one-job-at-a-time, timeouts, memory/CPU budget, privacy promise (text sent to the server, MP3s deleted after TTL, nothing else kept).
   - Out of scope: accounts, persistent libraries, non-English voices, streaming playback.
-- **Sources to draw from:** `README.md`, `src/storyvoice.php`, `storyvoice/server.mjs`, `storyvoice/kokoro_tts.py`, `storyvoice/Dockerfile`, `docker-compose.yml`, `docs/plans/tests-storyvoice.md` (its case list is close to an API contract), commit history (`git log -- storyvoice src/storyvoice.php`).
+- **Sources to draw from:** `README.md`, `src/storyvoice.php`, `storyvoice/server.mjs`, `storyvoice/kokoro_tts.py`, `storyvoice/Dockerfile`, `docker-compose.yml`, `storyvoice/test/`, commit history (`git log -- storyvoice src/storyvoice.php`).
 - **Door:** two-way. Docs only.
 - **Open questions only the owner can answer:**
   - Which voice should be the default? Today it is the first installed one (Kokoro "Heart"), which is slower than Piper.

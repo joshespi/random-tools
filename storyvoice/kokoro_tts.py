@@ -1,4 +1,4 @@
-"""Read a passage on stdin and write it as a mono 16-bit WAV with Kokoro.
+"""Read a passage on stdin and synthesize it with Kokoro.
 
 Each sentence is synthesized on its own so a fixed silence (--pause) can be
 put after it, matching what Piper's --sentence_silence does for the Piper
@@ -45,7 +45,7 @@ def parse_args():
     parser.add_argument("--lang", required=True)
     parser.add_argument("--speed", type=float, required=True)
     parser.add_argument("--pause", type=float, required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--output", required=True, help="WAV path, or '-' for 24 kHz mono s16le on stdout")
     return parser.parse_args()
 
 
@@ -75,6 +75,21 @@ def main():
     options.inter_op_num_threads = 1
     session = ort.InferenceSession(args.model, options, providers=["CPUExecutionProvider"])
     kokoro = Kokoro.from_session(session, args.voices)
+    chunks = (
+        kokoro.create(sentence, voice=args.voice, speed=args.speed, lang=args.lang)
+        for sentence in sentences
+    )
+
+    if args.output == "-":
+        sample_rate = 24000
+        silence = bytes(2 * int(round(args.pause * sample_rate)))
+        for samples, rate in chunks:
+            if rate != sample_rate:
+                fail(f"expected {sample_rate} Hz audio, got {rate} Hz")
+            pcm = np.clip(np.rint(np.asarray(samples) * 32768), -32768, 32767)
+            sys.stdout.buffer.write(pcm.astype("<i2").tobytes())
+            sys.stdout.buffer.write(silence)
+        return
 
     # Stream each sentence to disk as it is made, so memory holds one sentence
     # rather than the whole narration. Write beside the target and rename, so
@@ -82,10 +97,7 @@ def main():
     temp_path = f"{args.output}.part"
     out = None
     try:
-        for sentence in sentences:
-            samples, sample_rate = kokoro.create(
-                sentence, voice=args.voice, speed=args.speed, lang=args.lang
-            )
+        for samples, sample_rate in chunks:
             if out is None:
                 out = sf.SoundFile(
                     temp_path, "w", samplerate=sample_rate, channels=1,
