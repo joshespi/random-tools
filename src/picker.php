@@ -143,7 +143,9 @@ function defaultState() {
         { name: 'Burger King',    weight: 1 },
         { name: "Wendy's",        weight: 1 },
     ]);
-    return { version: 2, sets: { [lunch.id]: lunch }, current: lunch.id, history: [], avoidLast: false };
+    const sets = Object.create(null);
+    sets[lunch.id] = lunch;
+    return { version: 2, sets, current: lunch.id, history: [], avoidLast: false };
 }
 
 function saveState() {
@@ -165,8 +167,8 @@ function currentSet() {
     return state.sets[state.current];
 }
 
-function resolveOrigin(setId) {
-    const set = state.sets[setId];
+function resolveOrigin() {
+    const set = currentSet();
     const origin = set.settings.distance.origin;
     if (origin === 'me') return myLocation;
     let loc = null;
@@ -175,14 +177,14 @@ function resolveOrigin(setId) {
     return hasCoords(loc) ? loc : null;
 }
 
-function weightBreakdown(opt, setId = state.current) {
-    const s = state.sets[setId].settings;
+function weightBreakdown(opt) {
+    const s = currentSet().settings;
     return weightBreakdownFor(opt, s, {
         history: state.history,
-        setId,
+        setId: state.current,
         now: Date.now(),
         weekday: TODAY,
-        origin: s.distance.on && hasCoords(opt.location) ? resolveOrigin(setId) : null,
+        origin: s.distance.on && hasCoords(opt.location) ? resolveOrigin() : null,
     });
 }
 
@@ -237,7 +239,7 @@ function renderSettings() {
     const flags = [s.decay.on && 'decay', s.distance.on && 'distance'].filter(Boolean);
     document.getElementById('settingsSummary').textContent = flags.length ? '· ' + flags.join(', ') + ' on' : '';
 
-    const originOk = !s.distance.on || resolveOrigin(state.current);
+    const originOk = !s.distance.on || resolveOrigin();
     const numCls = 'w-16 field rounded px-2 py-1 text-sm text-ink-soft text-center';
     const draftName   = document.getElementById('originName')?.value || '';
     const draftCoords = document.getElementById('originCoords')?.value || '';
@@ -587,10 +589,11 @@ function lastPickFor(setId) {
 }
 
 function doPick() {
-    const options  = currentSet().options;
+    const pickState = state;
+    const { id: setId, name: setName, options } = currentSet();
     let { pairs, total } = buildPairs(options);
     if (state.avoidLast && pairs.length > 1) {
-        const rest = buildPairs(options, lastPickFor(state.current));
+        const rest = buildPairs(options, lastPickFor(setId));
         if (rest.pairs.length > 0) ({ pairs, total } = rest);
     }
     const chosen   = weightedPick(pairs, total);
@@ -645,6 +648,8 @@ function doPick() {
     });
 
     setTimeout(() => {
+        btn.disabled = false;
+        if (state !== pickState) return;
         if (total > 0) {
             const pct = Math.round((chosen[1] / total) * 100);
             noteEl.textContent = `${pct}% chance today`;
@@ -652,12 +657,10 @@ function doPick() {
         }
 
         document.getElementById('pickStatus').textContent = 'Picked ' + pick;
-        pushCapped(state.history, { setId: state.current, optId: chosen[0].id, set: currentSet().name, pick, ts: Date.now() }, 200);
+        pushCapped(state.history, { setId, optId: chosen[0].id, set: setName, pick, ts: Date.now() }, 200);
         saveState();
         renderHistory();
         if (currentSet().settings.decay.on) renderOptions();
-
-        btn.disabled = false;
     }, 1550);
 }
 
