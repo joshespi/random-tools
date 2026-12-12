@@ -15,6 +15,33 @@ const idGen = (prefix = 'id') => { let n = 0; return () => `${prefix}${++n}`; };
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} not within ${eps} of ${b}`);
 
+test('loads earlier v2 storage keyed by id and keeps history attached', () => {
+    const set = { id: 'lunch', name: 'Lunch', options: [{ id: 'soup', name: 'Soup', weight: 1 }] };
+    const history = [{ setId: 'lunch', optId: 'soup', set: 'Lunch', pick: 'Soup', ts: 1 }];
+    const storage = {
+        getItem: key => key === PICKER_KEY_V2
+            ? JSON.stringify({ version: 2, sets: { lunch: set }, current: 'lunch', history, avoidLast: true })
+            : null,
+    };
+    const state = loadPickerState(storage, () => assert.fail('Existing sets should load'), idGen());
+    assert.equal(state.current, 'lunch');
+    assert.deepEqual(state.sets[0].options, set.options);
+    assert.deepEqual(state.history, history);
+    assert.equal(state.avoidLast, true);
+});
+
+test('imports an unversioned stable-ID export and follows the first duplicate option', () => {
+    const set = normalizeImportedSet({
+        id: 'lunch',
+        name: 'Lunch',
+        options: [{ id: 'same', name: 'Soup' }, { id: 'same', name: 'Salad' }],
+        settings: { distance: { on: true, origin: 'opt:same' } },
+    }, new Set(['lunch', 'same']), idGen());
+    assert.notEqual(set.id, 'lunch');
+    assert.notEqual(set.options[0].id, set.options[1].id);
+    assert.equal(set.settings.distance.origin, 'opt:' + set.options[0].id);
+});
+
 test('toNum', () => {
     assert.equal(toNum('', 5, 0, 10), 5);
     assert.equal(toNum(null, 5, 0, 10), 5);

@@ -48,6 +48,8 @@ Every deploy rebuilds the images (layer-cached) and passes the short commit hash
 
 ### Storyvoice
 
+See the [spec](docs/specs/storyvoice.md) for behavior, API and limits.
+
 Runs as a sidecar container (`storyvoice/`, Node + Kokoro + Piper) that only `web` can reach; Apache proxies `/storyvoice/api/` and `/storyvoice/audio/` to it. The first `docker compose up --build` downloads ~470 MB of voice models (Kokoro is ~350 MB of that).
 
 Limits are env vars (defaults shown). The per-IP count includes previews.
@@ -59,7 +61,7 @@ Limits are env vars (defaults shown). The per-IP count includes previews.
 | `SV_GLOBAL_PER_HOUR` | 30 | Requests per hour, all visitors |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before MP3s are deleted |
 | `SV_CPUS` | 2 | CPU cap for the storyvoice container (also sets Kokoro's thread count) |
-| `SV_MEM_LIMIT` | 3g | Memory cap for the storyvoice container (a 20,000-character Kokoro narration peaked around 820 MB before audio was streamed to disk; re-measure before lowering) |
+| `SV_MEM_LIMIT` | 1536m | Memory cap for the storyvoice container. At `SV_CPUS=2`, 20,000-character narrations peaked at 854 MB for Kokoro Michael, around 840 MB for Heart and George, and 504 MB for Piper Alan. Kokoro runs took about 7–8 minutes. |
 
 To tune, put overrides in a gitignored `.env` next to `docker-compose.yml` on the server, then `docker compose up -d` (no rebuild needed).
 

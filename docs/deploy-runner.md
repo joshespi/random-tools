@@ -70,8 +70,10 @@ random-tools)
 tracked files, fetches and checks out the ref (detached HEAD), records
 `<from> <to> <state>` in `.deploy-previous`, runs `docker compose up -d
 --build` (layer-cached; the short hash goes in as the web image's `VERSION`
-build arg via `APP_VERSION`), and health-checks `http://localhost:<web port>/`.
-That check decides pass or fail. Once it passes, the script also waits for the
+build arg via `APP_VERSION`), and health-checks `http://localhost:<web port>/`
+and `/storyvoice/api/status` through the web proxy. The status must list at least
+one voice. Either check can fail the deploy and leave it pending for rollback.
+Once both pass, the script also waits for the
 storyvoice container's Docker healthcheck (up to `SV_HEALTH_TIMEOUT` seconds,
 default 120). If storyvoice is still not healthy it prints a `WARNING` with the
 last 30 log lines and carries on: the deploy still succeeds and is not rolled

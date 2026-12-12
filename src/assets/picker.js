@@ -526,7 +526,9 @@ function lastPickFor(setId) {
 
 function doPick() {
     // The set can change during the reel animation; log the pick under the set it came from.
+    const pickState = state;
     const set      = currentSet();
+    const { id: setId, name: setName } = set;
     const options  = set.options;
     let { pairs, total } = buildPairs(set);
     if (state.avoidLast && pairs.length > 1) {
@@ -553,6 +555,8 @@ function doPick() {
     btn.disabled = true;
 
     const finish = () => {
+        btn.disabled = false;
+        if (state !== pickState) return;
         if (total > 0) {
             const pct = Math.round((chosen[1] / total) * 100);
             noteEl.textContent = `${pct}% chance today`;
@@ -560,13 +564,12 @@ function doPick() {
         }
 
         document.getElementById('pickStatus').textContent = 'Picked ' + pick;
-        pushCapped(state.history, { setId: set.id, optId: chosen[0].id, set: set.name, pick, ts: Date.now() }, 200);
+        pushCapped(state.history, { setId, optId: chosen[0].id, set: setName, pick, ts: Date.now() }, 200);
         saveState();
         renderHistory();
         // Chance cells only: a full list rebuild here would eat an in-progress edit.
         if (currentSet().settings.decay.on) renderWeights();
 
-        btn.disabled = false;
     };
 
     const ITEM_H   = 60;

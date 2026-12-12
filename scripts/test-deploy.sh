@@ -9,6 +9,7 @@
 #   FAKE_UP_FAIL=1     docker compose up exits 1
 #   FAKE_PORT_FAIL=1   docker compose port exits 1 (prints nothing)
 #   FAKE_CURL_FAIL=1   every curl exits 22
+#   FAKE_EMPTY_VOICES=1 Storyvoice responds with an empty voice list
 #   FAKE_SV_STATUS=x   docker inspect prints x (default healthy)
 set -u
 
@@ -50,7 +51,14 @@ echo "curl $*" >> "$CURL_LOG"
 url="${!#}"
 # An empty published port (docker compose port failed) can't connect.
 case "$url" in http://localhost:/*) exit 7 ;; esac
-case "$url" in *storyvoice/api/status) echo '{"voices":[{"id":"fake"}]}' ;; esac
+case "$url" in
+    *storyvoice/api/status)
+        if [ "${FAKE_EMPTY_VOICES:-0}" = 1 ]; then
+            echo '{"voices":[]}'
+        else
+            echo '{"voices":[{"id":"fake"}]}'
+        fi ;;
+esac
 exit 0
 EOF
 
@@ -180,6 +188,14 @@ case_health_fail() {
     assert_up_build "$(short "$B")"
 }
 
+case_empty_voices_pending() {
+    run_deploy FAKE_EMPTY_VOICES=1
+    assert_eq 1 "$RC" "deploy exit"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_contains "$OUT" "ERROR: health check http://localhost:8080/storyvoice/api/status failed" "output"
+    assert_contains "$OUT" "$MSG_ROLLBACK_HINT" "rollback hint"
+}
+
 case_rollback_after_fail() {
     run_deploy FAKE_CURL_FAIL=1
     assert_eq 1 "$RC" "failed deploy exit"
@@ -295,6 +311,7 @@ case_sv_healthy_no_warning() {
 run_case "successful deploy writes <before> <after> ok" case_deploy_ok
 run_case "no-op deploy leaves .deploy-previous untouched" case_noop_deploy
 run_case "failed health check leaves pending, exits 1" case_health_fail
+run_case "healthy web with no Storyvoice voices still fails deploy" case_empty_voices_pending
 run_case "--rollback after failure rolls back; second refuses" case_rollback_after_fail
 run_case "--rollback when state is ok refuses" case_rollback_when_ok
 run_case "--rollback when HEAD isn't <to> refuses" case_rollback_head_mismatch

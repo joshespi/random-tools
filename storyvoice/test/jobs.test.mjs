@@ -10,8 +10,8 @@ const skip = !canSpawnFakes && 'fake piper/ffmpeg scripts need a shebang (Linux/
 
 // Waits until the fake ffmpeg has started the job's MP3, so the fake piper has written audio (and
 // set up its signal handling first).
-async function waitForMp3(audioDir, id) {
-  const mp3 = path.join(audioDir, id + '.mp3');
+async function waitForPartial(audioDir, id) {
+  const mp3 = path.join(audioDir, id + '.mp3.part');
   for (let i = 0; i < 200 && !existsSync(mp3); i++) await new Promise(resolve => setTimeout(resolve, 25));
   assert.equal(existsSync(mp3), true);
   return mp3;
@@ -81,7 +81,7 @@ describe('stuck and failing engines', {skip}, () => {
     const sv = await startServer();
     try {
       const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'STUBBORN story'});
-      await waitForMp3(sv.audioDir, id);
+      await waitForPartial(sv.audioDir, id);
       const startedAt = Date.now();
       await post(sv.request, '/api/cancel', {id});
       const done = await waitForJob(sv.request, id, 15000);
@@ -98,7 +98,7 @@ describe('stuck and failing engines', {skip}, () => {
     }
   });
 
-  test('engine stderr is logged server-side, the browser gets a generic error', async t => {
+  test('engine stderr is discarded and the browser gets a generic error', async t => {
     const logged = t.mock.method(console, 'error', () => {});
     const sv = await startServer();
     try {
@@ -107,7 +107,8 @@ describe('stuck and failing engines', {skip}, () => {
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
       const lines = logged.mock.calls.map(c => c.arguments.join(' '));
-      assert.ok(lines.some(l => l.includes(id) && l.includes('secret engine detail')), lines.join('\n'));
+      assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
+      assert.ok(lines.every(l => !l.includes('secret engine detail')));
       assert.equal(existsSync(path.join(sv.audioDir, id + '.wav')), false);
       // ffmpeg saw the end of piper's output and finished, but the half-spoken MP3 is not kept.
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
@@ -127,7 +128,8 @@ describe('stuck and failing engines', {skip}, () => {
       assert.equal(done.error, 'Could not create the audio. Please try again.');
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
       const lines = logged.mock.calls.map(c => c.arguments.join(' '));
-      assert.ok(lines.some(l => l.includes(id) && l.includes('secret encoder detail')), lines.join('\n'));
+      assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
+      assert.ok(lines.every(l => !l.includes('secret encoder detail')));
       assert.equal((await sv.request({path: '/api/status'})).body.busy, false);
     } finally {
       await sv.close();
@@ -172,7 +174,7 @@ describe('engine arguments', {skip}, () => {
       assert.equal(at('-i'), '-');
       assert.equal(at('-b:a'), '48k');
       assert.ok(!ffmpeg.includes('-q:a'));
-      assert.equal(ffmpeg.at(-1), path.join(sv.audioDir, id + '.mp3'));
+      assert.equal(ffmpeg.at(-1), path.join(sv.audioDir, id + '.mp3.part'));
     } finally {
       await sv.close();
     }
@@ -316,13 +318,13 @@ describe('cleanup', {skip}, () => {
     }
   });
 
-  test('stray WAVs from older versions are deleted; the active job\'s MP3 in progress stays', async () => {
+  test('stray WAVs from older versions are deleted; the active job keeps its partial file', async () => {
     const sv = await startServer();
     try {
       const stray = path.join(sv.audioDir, '99999999-9999-9999-9999-999999999999.wav');
       writeFileSync(stray, 'RIFF');
       const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'SLOW story'});
-      const activeMp3 = await waitForMp3(sv.audioDir, id);
+      const activeMp3 = await waitForPartial(sv.audioDir, id);
 
       await sv.server.cleanup();
       assert.equal(existsSync(stray), false);

@@ -105,6 +105,9 @@ let voices = [], maxChars = 20000, ttlHours = 24, job = null, poll = null, worki
 // Set when Cancel is clicked before /generate has returned a job id.
 let cancelPending = false;
 
+// Code points, not UTF-16 units, to match the server's SV_MAX_CHARS check.
+const charCount = text => [...text].length;
+
 const ttlLabel = () => `${ttlHours} hour${ttlHours === 1 ? '' : 's'}`;
 
 async function api(path, body) {
@@ -117,10 +120,10 @@ async function api(path, body) {
     return data;
 }
 
-function updateControls() {
+function updateControls(chars) {
     const text = $('story').value;
     const ok = !working && voices.length > 0 && text.trim().length > 0;
-    $('generateBtn').disabled = !ok || text.length > maxChars;
+    $('generateBtn').disabled = !ok || (chars ?? charCount(text)) > maxChars;
     $('previewBtn').disabled = !ok;
 }
 
@@ -128,12 +131,13 @@ function updateStory() {
     const text = $('story').value;
     const trimmed = text.trim();
     const words = trimmed ? trimmed.split(/\s+/).length : 0;
-    const over = text.length > maxChars;
-    $('count').textContent = `${words.toLocaleString()} words · ${text.length.toLocaleString()} / ${maxChars.toLocaleString()} characters`
+    const chars = charCount(text);
+    const over = chars > maxChars;
+    $('count').textContent = `${words.toLocaleString()} words · ${chars.toLocaleString()} / ${maxChars.toLocaleString()} characters`
         + (over ? ' · too long' : '');
     $('count').classList.toggle('text-red-400', over);
     $('count').classList.toggle('text-subtle', !over);
-    updateControls();
+    updateControls(chars);
 }
 
 function updateSettings() {
@@ -198,10 +202,11 @@ async function check(id, info) {
 
 // The first PREVIEW_CHARS characters, cut at a sentence end if one is far enough in, else at a word.
 function openingOf(text) {
-    const opening = text.slice(0, PREVIEW_CHARS);
-    // A sentence ends at . ! or ? followed by any whitespace, including a newline.
-    const sentenceEnd = [...opening.matchAll(/[.!?](?=\s)/g)].at(-1)?.index ?? -1;
-    if (sentenceEnd > 150) return opening.slice(0, sentenceEnd + 1);
+    const characters = [...text];
+    if (characters.length <= PREVIEW_CHARS) return text;
+    const opening = characters.slice(0, PREVIEW_CHARS).join('');
+    const sentenceEnd = Math.max(opening.lastIndexOf('. '), opening.lastIndexOf('! '), opening.lastIndexOf('? '));
+    if (sentenceEnd !== -1 && charCount(opening.slice(0, sentenceEnd)) > 150) return opening.slice(0, sentenceEnd + 1);
     const wordEnd = opening.lastIndexOf(' ');
     return wordEnd > 0 ? opening.slice(0, wordEnd) : opening;
 }
@@ -219,8 +224,8 @@ async function generate(isSample) {
         sample: isSample,
     };
     try {
-        let text = $('story').value;
-        if (isSample && text.length > PREVIEW_CHARS) text = openingOf(text);
+        const story = $('story').value;
+        const text = isSample ? openingOf(story) : story;
         const data = await api('/generate', {
             text, voice: $('voice').value,
             speed: Number($('speed').value), pause: Number($('pause').value),

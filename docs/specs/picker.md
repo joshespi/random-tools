@@ -38,6 +38,9 @@ Load normalization (`normalizeState`): non-object sets dropped; no usable sets =
 
 ### Migration v1 to v2
 
+The loader also accepts earlier v2 saves whose sets are keyed by id. Earlier
+exports with a set id and no version use the stable-ID import rules.
+
 | Rule | Behavior |
 |---|---|
 | Trigger | No usable v2 state (`sets` array) and a v1 state at `randomizer_picker_v1` (`sets` object keyed by name). |

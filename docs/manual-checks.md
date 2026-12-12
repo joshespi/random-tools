@@ -12,6 +12,7 @@ Browser checks for flows the unit tests (`npm test`, `cd storyvoice && node --te
 - Import JSON with `"lat": null`: the option shows no location.
 - Import CSV with `./Area` rows, a blank weight (becomes 100) and a decimal weight (rounds).
 - Switch set while the pick reel is spinning: the pick is logged under the set it was drawn from.
+- Reset while the pick reel is spinning: the reset history stays empty.
 - Focus the Settings `<summary>` and press Space: settings toggle, no pick.
 - With old data only in `randomizer_picker_v1`: the page shows it after reload, `randomizer_picker_v2` is written and `randomizer_picker_v1` is unchanged.
 

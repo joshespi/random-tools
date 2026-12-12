@@ -106,7 +106,7 @@ test('/api/status reports defaults', async () => {
   const res = await sv.request({path: '/api/status'});
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.voices.map(voice => voice.id), [
-    'af_heart', 'af_bella', 'bf_emma', 'en_US-lessac-medium', 'en_GB-alan-low',
+    'af_heart', 'af_bella', 'bf_emma', 'am_michael', 'bm_george', 'en_US-lessac-medium', 'en_GB-alan-low',
   ]);
   for (const voice of res.body.voices) {
     assert.deepEqual(Object.keys(voice), ['id', 'name', 'description']);

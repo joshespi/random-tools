@@ -63,6 +63,8 @@ function collectIds(state) {
 
 // Cleans a stored v2 state in place (and returns it). `defaults` is a factory returning a fresh default state.
 function normalizeState(raw, defaults, newId = defaultNewId) {
+    // An earlier v2 build keyed sets by id instead of storing an array.
+    if (isObj(raw) && isObj(raw.sets)) raw = { ...raw, sets: Object.values(raw.sets) };
     let state = isObj(raw) && Array.isArray(raw.sets) ? raw : null;
     if (state) state.sets = state.sets.filter(isObj);
     if (!state || state.sets.length === 0) state = defaults();
@@ -105,7 +107,7 @@ function savePickerState(storage, state) {
 // ever read, never written or removed, so a code revert still finds the old data.
 function loadPickerState(storage, defaults, newId = defaultNewId) {
     const v2 = readStoredJSON(storage, PICKER_KEY_V2);
-    if (isObj(v2) && Array.isArray(v2.sets)) return normalizeState(v2, defaults, newId);
+    if (isObj(v2) && (Array.isArray(v2.sets) || isObj(v2.sets))) return normalizeState(v2, defaults, newId);
     const v1 = readStoredJSON(storage, PICKER_KEY_V1);
     if (isObj(v1) && isObj(v1.sets)) {
         const state = normalizeState(migrateV1(v1, newId), defaults, newId);
@@ -371,7 +373,8 @@ function normalizeImportedOption(o, newId = defaultNewId) {
 // remapped to follow them. Returns { id, name (trimmed, may be blank), options, settings }.
 function normalizeImportedSet(data, takenIds = new Set(), newId = defaultNewId) {
     const src = isObj(data) ? data : {};
-    const isV2 = Number(src.version) >= 2;
+    // Earlier stable-ID exports included the set id but omitted the version.
+    const isV2 = Number(src.version) >= 2 || (src.version == null && isId(src.id));
     const seen = new Set(takenIds);
     const optMap = new Map();
     const options = [];

@@ -7,3 +7,4 @@ src/VERSION
 src/assets/app.css
 src/assets/words.json
 __pycache__/
+localonly/

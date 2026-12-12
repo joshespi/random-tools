@@ -1,5 +1,5 @@
 import http from 'node:http';
-import {readdir, unlink, stat} from 'node:fs/promises';
+import {readdir, rename, unlink, stat} from 'node:fs/promises';
 import {existsSync, mkdirSync, createReadStream, readFileSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import path from 'node:path';
@@ -35,6 +35,8 @@ const voices = [
   {id: 'af_heart', name: 'Heart', description: 'American English · natural, expressive', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
   {id: 'af_bella', name: 'Bella', description: 'American English · warm', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
   {id: 'bf_emma', name: 'Emma', description: 'British English · clear', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
+  {id: 'am_michael', name: 'Michael', description: 'American English · male, steady', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
+  {id: 'bm_george', name: 'George', description: 'British English · male, warm', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
   {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', engine: 'piper', files: piperFiles('en_US-lessac-medium'), rate: 22050},
   {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', engine: 'piper', files: piperFiles('en_GB-alan-low'), rate: 16000},
 ];
@@ -45,7 +47,8 @@ function sampleRate(voice, voicesDir) {
     const rate = JSON.parse(readFileSync(path.join(voicesDir, voice.id + '.onnx.json'), 'utf8')).audio?.sample_rate;
     if (Number.isInteger(rate) && rate > 0) return rate;
   } catch {}
-  return voice.rate;
+  console.error(`Skipping voice ${voice.id}: no valid audio.sample_rate in its .onnx.json.`);
+  return null;
 }
 
 const json = (res, data, status = 200) => {
@@ -55,7 +58,7 @@ const json = (res, data, status = 200) => {
 
 // Asks a child to stop, then force-kills it if it ignores SIGTERM (a hung child never fires close).
 function stop(child) {
-  if (!child) return;
+  if (!child?.pid || child.killed || child.exitCode !== null || child.signalCode !== null) return;
   child.kill();
   const timer = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
   timer.unref();
@@ -98,10 +101,11 @@ function sameOrigin(req) {
 // cancel, or on a 20-minute timeout; when one fails the other is stopped too.
 function run(job, narrator, ffmpeg, input) {
   return new Promise((resolve, reject) => {
-    const steps = [narrator, ffmpeg].map(step => ({...step, errors: '', code: null, done: false}));
+    const steps = [narrator, ffmpeg].map(step => ({...step, code: null, done: false}));
     const [speak, encode] = steps;
-    speak.child = spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'pipe']});
-    encode.child = spawn(encode.command, encode.args, {cwd: root, stdio: ['pipe', 'ignore', 'pipe']});
+    // Engines can echo the input text on stderr.
+    speak.child = spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
+    encode.child = spawn(encode.command, encode.args, {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
     job.children = steps.map(step => step.child);
     let timedOut = false;
     const stopRest = () => steps.forEach(step => { if (!step.done) stop(step.child); });
@@ -124,19 +128,17 @@ function run(job, narrator, ffmpeg, input) {
       else if (steps.every(s => s.code === 0)) resolve();
       else {
         for (const s of steps) {
-          // Engine details stay in the server log, not the browser.
-          if (s.code !== 0) console.error(`storyvoice job ${job.id}: ${path.basename(s.command)} exited ${s.code}: ${s.errors.trim()}`);
+          if (s.code !== 0) console.error(`storyvoice job ${job.id}: ${path.basename(s.command)} exited ${s.code}`);
         }
         reject(new Error(FAILED));
       }
     };
     for (const step of steps) {
-      step.child.stderr?.on('data', d => { step.errors = (step.errors + d.toString()).slice(-4000); });
       step.child.stdin?.on('error', () => {}); // EPIPE if the child dies first; its exit code reports it
+      step.child.stdout?.on('error', () => {});
       step.child.on('error', e => {
-        step.errors += `failed: ${e.message}`;
         // Only a failed spawn ends the step here; a running child still reports through close.
-        if (step.child.pid === undefined) finish(step, -1);
+        if (step.child.pid === undefined) finish(step, e.code || -1);
       });
       step.child.on('close', code => finish(step, code));
     }
@@ -191,22 +193,23 @@ function byteRange(header, size) {
 
 // Builds the server from the current env without listening. Tests get cleanup(), ipStarts (the
 // rate-limit map) and jobs on it; killActive() stops a running piper/ffmpeg on shutdown.
-export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
-  const installedVoices = voices.filter(voice =>
-    voice.files.every(file => existsSync(path.join(voicesDir, file)))
-  );
+export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join(root, 'voices')} = {}) {
+  voicesDir = path.resolve(voicesDir);
+  const installedVoices = voices
+    .filter(voice => voice.files.every(file => existsSync(path.join(voicesDir, file))))
+    .map(voice => ({...voice, sampleRate: sampleRate(voice, voicesDir)}))
+    .filter(voice => voice.sampleRate);
   const publicVoices = installedVoices.map(({id, name, description}) => ({id, name, description}));
-  const sampleRates = new Map(installedVoices.map(voice => [voice.id, sampleRate(voice, voicesDir)]));
   // Host header allowlist (DNS-rebinding guard). The compose service name is how Apache reaches us.
   const allowedHosts = new Set(envList('SV_ALLOWED_HOSTS', 'storyvoice:43188,127.0.0.1:43188,localhost:43188'));
   const maxChars = envNum('SV_MAX_CHARS', 20000);
   const perIpPerHour = envNum('SV_PER_IP_PER_HOUR', 5);
   const globalPerHour = envNum('SV_GLOBAL_PER_HOUR', 30);
   const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
-  // Raw JSON body cap: JSON unicode escapes can grow text ~6x, plus room for the other fields.
-  const rawBodyLimit = Math.max(450000, maxChars * 6 + 10000);
+  // A single code point can require two JSON Unicode escapes (12 characters).
+  const rawBodyLimit = Math.max(450000, maxChars * 12 + 10000);
   const audioTtlMs = ttlHours * HOUR;
-  const audioDir = process.env.SV_AUDIO_DIR || path.join(root, 'audio');
+  const audioDir = path.resolve(process.env.SV_AUDIO_DIR || path.join(root, 'audio'));
   // Keep every job whose MP3 can still be served: at most globalPerHour start per hour within the TTL.
   const maxJobsKept = Math.max(MAX_JOBS_KEPT, globalPerHour * ttlHours);
 
@@ -246,6 +249,15 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
     for (const key of [ip, GLOBAL]) starts.set(key, [...(starts.get(key) || []), now]);
   }
 
+  function refundStart({ip, at}) {
+    for (const key of [ip, GLOBAL]) {
+      const list = starts.get(key);
+      const i = list?.lastIndexOf(at) ?? -1;
+      if (i !== -1) list.splice(i, 1);
+      if (list?.length === 0) starts.delete(key);
+    }
+  }
+
   // Over the cap, forget the oldest finished job; a running one is never evicted.
   function evictJobs() {
     if (jobs.size <= maxJobsKept) return;
@@ -259,6 +271,7 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
 
   async function generate(job, text, voice, speed, pause) {
     const mp3 = path.join(audioDir, job.id + '.mp3');
+    const partial = mp3 + '.part';
     try {
       job.phase = 'Speaking your story';
       const args = voice.engine === 'kokoro'
@@ -286,18 +299,21 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
         command: process.env.FFMPEG_BIN || 'ffmpeg',
         args: [
           '-hide_banner', '-loglevel', 'error', '-y',
-          '-f', 's16le', '-ar', String(sampleRates.get(voice.id)), '-ac', '1', '-i', '-',
-          '-codec:a', 'libmp3lame', '-b:a', '48k', mp3,
+          '-f', 's16le', '-ar', String(voice.sampleRate), '-ac', '1', '-i', '-',
+          '-codec:a', 'libmp3lame', '-b:a', '48k', '-f', 'mp3', partial,
         ],
       }, text + '\n');
+      await rename(partial, mp3);
       if (job.cancelled) throw new Error('Generation cancelled.');
       job.state = 'ready';
       job.audio = job.id + '.mp3';
     } catch (e) {
+      await Promise.all([unlink(partial).catch(() => {}), unlink(mp3).catch(() => {})]);
       job.state = job.cancelled ? 'cancelled' : 'error';
-      job.error = e.message;
-      await unlink(mp3).catch(() => {});
+      job.error = job.cancelled ? 'Generation cancelled.' : (e.code ? FAILED : e.message);
+      if (job.cancelled) refundStart(job.start);
     } finally {
+      job.finishedAt = Date.now();
       active = null;
     }
   }
@@ -306,6 +322,9 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
   // wrote one per job (none is written now); drop rate-limit entries for idle IPs.
   async function cleanup(now = Date.now()) {
     for (const key of starts.keys()) recent(key, now);
+    for (const [id, job] of jobs) {
+      if ((job.state === 'error' || job.state === 'cancelled') && now - job.finishedAt > audioTtlMs) jobs.delete(id);
+    }
     let names;
     try {
       names = await readdir(audioDir);
@@ -318,12 +337,14 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
         await unlink(file).catch(() => {});
         continue;
       }
-      if (!name.endsWith('.mp3')) continue;
+      const partial = /^[0-9a-f-]{36}\.mp3\.part$/.test(name);
+      if (!partial && !name.endsWith('.mp3')) continue;
+      if (active && (name === active.id + '.mp3' || name === active.id + '.mp3.part')) continue;
       try {
         const {mtimeMs} = await stat(file);
         if (now - mtimeMs > audioTtlMs) {
           await unlink(file);
-          jobs.delete(name.slice(0, -4));
+          if (!partial) jobs.delete(name.slice(0, -4));
         }
       } catch {}
     }
@@ -372,7 +393,7 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
           const {text, voice: voiceId, speed, pause} = body;
           const voice = installedVoices.find(candidate => candidate.id === voiceId);
           if (
-            typeof text !== 'string' || !text.trim() || text.length > maxChars ||
+            typeof text !== 'string' || !text.trim() || [...text].length > maxChars ||
             !voice ||
             !Number.isFinite(speed) || speed < .65 || speed > 1.5 ||
             !Number.isFinite(pause) || pause < 0 || pause > 2
@@ -396,6 +417,7 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
             // The cancel request flag: set by /api/cancel, read by run() and generate() to stop.
             cancelled: false,
             children: [], // narrator and encoder while they run
+            start: {ip, at: now},
           };
           jobs.set(job.id, job);
           active = job;
@@ -423,7 +445,11 @@ export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
       }
 
       if ((req.method === 'GET' || req.method === 'HEAD') && /^\/audio\/[0-9a-f-]{36}\.mp3$/.test(pathname)) {
-        const file = path.join(audioDir, path.basename(pathname));
+        const name = path.basename(pathname);
+        if (active && name === active.id + '.mp3') {
+          return json(res, {error: 'The requested file was not found.'}, 404);
+        }
+        const file = path.join(audioDir, name);
         const {size, mtimeMs} = await stat(file);
         // Each UUID's MP3 never changes, so the browser may keep it until cleanup deletes it.
         const maxAge = Math.max(0, Math.floor((mtimeMs + audioTtlMs - Date.now()) / 1000));
@@ -480,7 +506,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
       server.killActive();
-      server.close(() => process.exit());
+      server.close();
     });
   }
 }
