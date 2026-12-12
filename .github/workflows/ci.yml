@@ -79,6 +79,8 @@ jobs:
   docker-build:
     name: Docker image builds
     runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: random-tools
     steps:
       - uses: actions/checkout@v7
 
@@ -87,13 +89,15 @@ jobs:
       # Builds every service in docker-compose.yml (web and the storyvoice
       # sidecar) with a per-target GHA layer cache, so the apt-get, piper-tts
       # and voice-model layers are reused when storyvoice/ did not change.
-      # load: true puts the images in the local daemon for the smoke test.
+      # Tag the loaded images with the names Compose uses for its build-only services.
       - uses: docker/bake-action@v6
         with:
           files: docker-compose.yml
           targets: web,storyvoice
           load: true
           set: |
+            web.tags=${{ env.COMPOSE_PROJECT_NAME }}-web:latest
+            storyvoice.tags=${{ env.COMPOSE_PROJECT_NAME }}-storyvoice:latest
             web.cache-from=type=gha,scope=web
             web.cache-to=type=gha,scope=web,mode=max
             storyvoice.cache-from=type=gha,scope=storyvoice
