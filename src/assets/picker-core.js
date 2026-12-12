@@ -222,11 +222,11 @@ function normalizeImportedSet(data, taken = new Set(), makeId = newId) {
         .map(o => normalizeImportedOption(o, makeId))
         .filter(o => o.name);
     const settings = upgradeSettings(d.settings, options, makeId);
+    const originOption = options.find(o => settings.distance.origin === 'opt:' + o.id);
     for (const o of options) {
-        const old = o.id;
-        o.id = fresh(old);
-        if (o.id !== old && settings.distance.origin === 'opt:' + old) settings.distance.origin = 'opt:' + o.id;
+        o.id = fresh(o.id);
     }
+    if (originOption) settings.distance.origin = 'opt:' + originOption.id;
     return { id: fresh(d.id), name: String(d.name || '').trim(), options, settings };
 }
 
@@ -240,7 +240,7 @@ function migrateV1State(v1, makeId = newId) {
     const rawSets = (src.sets && typeof src.sets === 'object') ? src.sets : {};
     const rawSettings = (src.settings && typeof src.settings === 'object') ? src.settings : {};
     const taken = new Set();
-    const sets = {}, byName = {};
+    const sets = Object.create(null), byName = Object.create(null);
     for (const [name, options] of Object.entries(rawSets)) {
         const set = normalizeImportedSet({ name, options, settings: rawSettings[name] }, taken, makeId);
         set.name = name;
@@ -262,7 +262,7 @@ function migrateV1State(v1, makeId = newId) {
 // Cleans a stored v2 state. Returns null if it has no usable sets.
 function normalizeState(raw, makeId = newId) {
     if (!raw || typeof raw !== 'object' || !raw.sets || typeof raw.sets !== 'object') return null;
-    const sets = {};
+    const sets = Object.create(null);
     for (const [id, set] of Object.entries(raw.sets)) {
         if (!set || typeof set !== 'object' || !Array.isArray(set.options)) continue;
         sets[id] = {
@@ -303,7 +303,7 @@ function parseCsvLine(line) {
 }
 
 function parsePickerCsv(text) {
-    const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
     const start = lines.findIndex(l => l.trim() !== '');
     if (start === -1) return [];
     const header = parseCsvLine(lines[start]).map(h => h.trim().toLowerCase());

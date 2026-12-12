@@ -529,6 +529,16 @@ test('normalizeImportedSet regenerates duplicate option ids inside one import', 
     assert.notEqual(set.options[1].id, 'a');
 });
 
+test('normalizeImportedSet keeps a duplicated origin id with its first option', () => {
+    const set = normalizeImportedSet({
+        name: 'L',
+        options: [{ id: 'a', name: 'X' }, { id: 'a', name: 'Y' }],
+        settings: { distance: { origin: 'opt:a' } },
+    }, new Set(), counterIds());
+    assert.equal(set.settings.distance.origin, 'opt:' + set.options[0].id);
+    assert.notEqual(set.options[0].id, set.options[1].id);
+});
+
 test('normalizeImportedSet keeps ids from a new-shape export when nothing collides', () => {
     const exported = {
         id: 'set-9', name: 'Lunch',
@@ -548,4 +558,12 @@ test('normalizeState returns null without usable sets and falls back to the firs
     const out = normalizeState({ sets: { a: { name: 'A', options: [] }, b: { name: 'B', options: [] } }, current: 'zzz' });
     assert.equal(out.current, 'a');
     assert.deepEqual(out.history, []);
+});
+
+test('stored and migrated set dictionaries have no inherited keys', () => {
+    const migrated = migrateV1State(v1Fixture(), counterIds());
+    const restored = normalizeState(JSON.parse(JSON.stringify(migrated)));
+    assert.equal(Object.getPrototypeOf(migrated.sets), null);
+    assert.equal(Object.getPrototypeOf(restored.sets), null);
+    assert.deepEqual(restored, migrated);
 });
