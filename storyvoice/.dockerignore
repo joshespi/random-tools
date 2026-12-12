@@ -1,5 +1,6 @@
 *
 !Dockerfile
 !server.mjs
+!kokoro_tts.py
 !voices/*MODEL_CARD.md
 test

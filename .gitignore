@@ -6,3 +6,4 @@ src/VERSION
 .deploy-pull*
 src/assets/app.css
 src/assets/words.json
+__pycache__/

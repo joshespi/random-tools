@@ -12,3 +12,12 @@ Follow-ups found while reviewing the Storyvoice sidecar (`storyvoice/`, `src/sto
 - **Door:** one-way-ish (changes how production deploys). Two-way while both paths run in parallel.
 - **Risks / open questions:** needs the owner on the host; can't be done from the repo.
 - **Suggested scope:** host switchover and CI cleanup only.
+
+## Re-measure Kokoro memory and right-size the cap
+
+- **Why:** `SV_MEM_LIMIT` was raised from 1g to 3g because a 20,000-character Kokoro narration peaked around 820 MB when `kokoro_tts.py` held every sentence in RAM. It now streams each sentence into ffmpeg, so the real peak should be roughly the model plus one sentence. The 3g default may be far more than needed on a shared host.
+- **Where:** `docker-compose.yml` (`mem_limit`), `README.md` (env var table, `SV_MEM_LIMIT` row), `storyvoice/kokoro_tts.py`.
+- **Proposed approach:** build the image, run a 20,000-character narration with each Kokoro voice under `docker stats` (or read `memory.peak` from the container's cgroup), and do the same with Piper. Set the default to the measured peak plus ~50% headroom, and update the README note with the new figure. While measuring, also record wall time against `JOB_TIMEOUT_MS` (20 min) at `SV_CPUS=2`, since Kokoro is now the default voice.
+- **Door:** two-way. A compose default; `.env` can override it. Too low a cap shows up as OOM-killed jobs ("Audio engine failed (null)").
+- **Risks / open questions:** onnxruntime's arena can hold memory after peaks; measure the full run, not one sentence. If 20k chars exceeds the timeout, lower `SV_MAX_CHARS` for Kokoro or raise the timeout.
+- **Suggested scope:** in: measurement, compose default, README note. Out: changing engines or models.

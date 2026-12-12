@@ -189,6 +189,24 @@ describe('engine arguments', {skip}, () => {
       await sv.close();
     }
   });
+
+  test('Kokoro streams 24 kHz PCM using the selected voice and language', async () => {
+    const sv = await startServer();
+    try {
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, voice: 'bf_emma', speed: 1.25, pause: .3});
+      assert.equal((await waitForJob(sv.request, id)).state, 'ready');
+      const calls = sv.calls();
+      const kokoro = calls.find(c => c.piper).piper;
+      assert.ok(kokoro[0].endsWith('kokoro_tts.py'));
+      assert.deepEqual(kokoro.slice(5), [
+        '--voice', 'bf_emma', '--lang', 'en-gb', '--speed', '1.25', '--pause', '0.3', '--output', '-',
+      ]);
+      const ffmpeg = calls.find(c => c.ffmpeg).ffmpeg;
+      assert.deepEqual(ffmpeg.slice(4, 14), ['-f', 's16le', '-ar', '24000', '-ac', '1', '-i', '-', '-codec:a', 'libmp3lame']);
+    } finally {
+      await sv.close();
+    }
+  });
 });
 
 describe('job eviction', {skip}, () => {

@@ -1,6 +1,6 @@
 // Shared harness for the server tests. `node --test` also loads this file; it defines no tests.
 import http from 'node:http';
-import {mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createServer} from '../server.mjs';
@@ -55,12 +55,23 @@ const SV_KEYS = ['SV_ALLOWED_HOSTS', 'SV_MAX_CHARS', 'SV_PER_IP_PER_HOUR',
   'SV_GLOBAL_PER_HOUR', 'SV_AUDIO_TTL_HOURS', 'SV_AUDIO_DIR', 'PYTHON_BIN', 'FFMPEG_BIN', 'SV_FAKE_LOG'];
 
 // Creates a server with the given env on a random port, in a fresh temp dir.
-export async function startServer(env = {}) {
+export async function startServer(env = {}, {kokoro = true} = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'storyvoice-test-'));
   const audioDir = path.join(dir, 'audio');
   const piper = path.join(dir, 'fake-piper.cjs');
   const ffmpeg = path.join(dir, 'fake-ffmpeg.cjs');
   const log = path.join(dir, 'calls.log');
+  const voicesDir = path.join(dir, 'voices');
+  mkdirSync(voicesDir);
+  for (const [id, sample_rate] of [['en_US-lessac-medium', 22050], ['en_GB-alan-low', 16000]]) {
+    writeFileSync(path.join(voicesDir, id + '.onnx'), '');
+    writeFileSync(path.join(voicesDir, id + '.onnx.json'), JSON.stringify({audio: {sample_rate}}));
+  }
+  if (kokoro) {
+    for (const file of ['kokoro-v1.0.onnx', 'voices-v1.0.bin']) {
+      writeFileSync(path.join(voicesDir, file), '');
+    }
+  }
   writeFileSync(piper, fakePiper);
   writeFileSync(ffmpeg, fakeFfmpeg);
   chmodSync(piper, 0o755);
@@ -69,7 +80,7 @@ export async function startServer(env = {}) {
   for (const key of SV_KEYS) delete process.env[key];
   Object.assign(process.env, {SV_AUDIO_DIR: audioDir, PYTHON_BIN: piper, FFMPEG_BIN: ffmpeg, SV_FAKE_LOG: log}, env);
 
-  const server = createServer();
+  const server = createServer({voicesDir});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const {port} = server.address();
 

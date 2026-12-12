@@ -105,10 +105,27 @@ for (const [name, change] of Object.entries(invalid)) {
 test('/api/status reports defaults', async () => {
   const res = await sv.request({path: '/api/status'});
   assert.equal(res.status, 200);
-  assert.ok(Array.isArray(res.body.voices));
+  assert.deepEqual(res.body.voices.map(voice => voice.id), [
+    'af_heart', 'af_bella', 'bf_emma', 'en_US-lessac-medium', 'en_GB-alan-low',
+  ]);
+  for (const voice of res.body.voices) {
+    assert.deepEqual(Object.keys(voice), ['id', 'name', 'description']);
+  }
   assert.equal(res.body.busy, false);
   assert.equal(res.body.maxChars, 20000);
   assert.equal(res.body.ttlHours, 24);
+});
+
+test('voice models must be installed before a voice can be selected', async () => {
+  const other = await startServer({}, {kokoro: false});
+  try {
+    const res = await other.request({path: '/api/status'});
+    assert.deepEqual(res.body.voices.map(voice => voice.id), ['en_US-lessac-medium', 'en_GB-alan-low']);
+    const job = await post(other.request, '/api/generate', {...VALID, voice: 'af_heart'});
+    assert.equal(job.status, 400);
+  } finally {
+    await other.close();
+  }
 });
 
 test('/api/status honors env overrides', async () => {

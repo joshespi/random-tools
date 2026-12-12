@@ -20,35 +20,33 @@ const envNum = (name, fallback) => {
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
-const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/ffmpeg run
+const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/kokoro/ffmpeg run
 const CLEANUP_EVERY_MS = 15 * MINUTE;
 const MAX_JOBS_KEPT = 100; // floor; the real cap also covers every job the global limit allows within the TTL
 const KILL_GRACE_MS = 5000; // SIGTERM first, then SIGKILL if piper/ffmpeg hasn't exited
 const FINISHED = new Set(['ready', 'error', 'cancelled']); // job.state values other than 'running'
 const FAILED = 'Could not create the audio. Please try again.';
 
-// rate is the model's published sample rate, used if its .onnx.json can't be read.
+const KOKORO_MODEL = 'kokoro-v1.0.onnx';
+const KOKORO_VOICES = 'voices-v1.0.bin';
+const kokoroFiles = [KOKORO_MODEL, KOKORO_VOICES];
+const piperFiles = id => [id + '.onnx', id + '.onnx.json'];
 const voices = [
-  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', rate: 22050},
-  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', rate: 16000},
+  {id: 'af_heart', name: 'Heart', description: 'American English · natural, expressive', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
+  {id: 'af_bella', name: 'Bella', description: 'American English · warm', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
+  {id: 'bf_emma', name: 'Emma', description: 'British English · clear', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
+  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', engine: 'piper', files: piperFiles('en_US-lessac-medium'), rate: 22050},
+  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', engine: 'piper', files: piperFiles('en_GB-alan-low'), rate: 16000},
 ];
-// Voice models are baked into the image, so check for them once.
-const installedVoices = voices
-  .filter(voice =>
-    existsSync(path.join(root, 'voices', voice.id + '.onnx.json')) &&
-    existsSync(path.join(root, 'voices', voice.id + '.onnx'))
-  )
-  .map(({rate, ...voice}) => voice);
-
-// Piper's raw output is headerless 16-bit mono PCM, so ffmpeg needs each voice's sample rate.
-function sampleRate(voice) {
+// Kokoro uses a fixed sample rate. Piper publishes it in each model's metadata.
+function sampleRate(voice, voicesDir) {
+  if (voice.engine === 'kokoro') return 24000;
   try {
-    const rate = JSON.parse(readFileSync(path.join(root, 'voices', voice.id + '.onnx.json'), 'utf8')).audio?.sample_rate;
+    const rate = JSON.parse(readFileSync(path.join(voicesDir, voice.id + '.onnx.json'), 'utf8')).audio?.sample_rate;
     if (Number.isInteger(rate) && rate > 0) return rate;
   } catch {}
   return voice.rate;
 }
-const sampleRates = new Map(voices.map(voice => [voice.id, sampleRate(voice)]));
 
 const json = (res, data, status = 200) => {
   res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
@@ -96,11 +94,11 @@ function sameOrigin(req) {
   return !!expected && originHost === expected;
 }
 
-// Runs piper with its raw audio piped into ffmpeg for a job. Rejects if either exits non-zero, on
+// Pipes the narrator's raw audio into ffmpeg. Rejects if either exits non-zero, on
 // cancel, or on a 20-minute timeout; when one fails the other is stopped too.
-function run(job, piper, ffmpeg, input) {
+function run(job, narrator, ffmpeg, input) {
   return new Promise((resolve, reject) => {
-    const steps = [piper, ffmpeg].map(step => ({...step, errors: '', code: null, done: false}));
+    const steps = [narrator, ffmpeg].map(step => ({...step, errors: '', code: null, done: false}));
     const [speak, encode] = steps;
     speak.child = spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'pipe']});
     encode.child = spawn(encode.command, encode.args, {cwd: root, stdio: ['pipe', 'ignore', 'pipe']});
@@ -117,7 +115,7 @@ function run(job, piper, ffmpeg, input) {
       step.done = true;
       step.code = code;
       job.children = job.children.filter(child => child !== step.child);
-      // A dead ffmpeg would leave piper blocked on a full pipe; a dead piper would leave a short MP3.
+      // A dead encoder can block the narrator; a dead narrator can leave a partial MP3.
       if (code !== 0) stopRest();
       if (!steps.every(s => s.done)) return;
       clearTimeout(timer);
@@ -193,7 +191,12 @@ function byteRange(header, size) {
 
 // Builds the server from the current env without listening. Tests get cleanup(), ipStarts (the
 // rate-limit map) and jobs on it; killActive() stops a running piper/ffmpeg on shutdown.
-export function createServer() {
+export function createServer({voicesDir = path.join(root, 'voices')} = {}) {
+  const installedVoices = voices.filter(voice =>
+    voice.files.every(file => existsSync(path.join(voicesDir, file)))
+  );
+  const publicVoices = installedVoices.map(({id, name, description}) => ({id, name, description}));
+  const sampleRates = new Map(installedVoices.map(voice => [voice.id, sampleRate(voice, voicesDir)]));
   // Host header allowlist (DNS-rebinding guard). The compose service name is how Apache reaches us.
   const allowedHosts = new Set(envList('SV_ALLOWED_HOSTS', 'storyvoice:43188,127.0.0.1:43188,localhost:43188'));
   const maxChars = envNum('SV_MAX_CHARS', 20000);
@@ -258,20 +261,32 @@ export function createServer() {
     const mp3 = path.join(audioDir, job.id + '.mp3');
     try {
       job.phase = 'Speaking your story';
-      await run(job, {
-        command: process.env.PYTHON_BIN || 'python3',
-        args: [
+      const args = voice.engine === 'kokoro'
+        ? [
+          path.join(root, 'kokoro_tts.py'),
+          '--model', path.join(voicesDir, KOKORO_MODEL),
+          '--voices', path.join(voicesDir, KOKORO_VOICES),
+          '--voice', voice.id,
+          '--lang', voice.lang,
+          '--speed', String(speed),
+          '--pause', String(pause),
+          '--output', '-',
+        ]
+        : [
           '-m', 'piper',
-          '--model', path.join(root, 'voices', voice + '.onnx'),
+          '--model', path.join(voicesDir, voice.id + '.onnx'),
           '--output-raw',
           '--length_scale', String(1 / speed),
           '--sentence_silence', String(pause),
-        ],
+        ];
+      await run(job, {
+        command: process.env.PYTHON_BIN || 'python3',
+        args,
       }, {
         command: process.env.FFMPEG_BIN || 'ffmpeg',
         args: [
           '-hide_banner', '-loglevel', 'error', '-y',
-          '-f', 's16le', '-ar', String(sampleRates.get(voice)), '-ac', '1', '-i', '-',
+          '-f', 's16le', '-ar', String(sampleRates.get(voice.id)), '-ac', '1', '-i', '-',
           '-codec:a', 'libmp3lame', '-b:a', '48k', mp3,
         ],
       }, text + '\n');
@@ -324,7 +339,7 @@ export function createServer() {
       const pathname = new URL(req.url, origin).pathname;
       if (req.method === 'GET' && pathname === '/api/status') {
         return json(res, {
-          voices: installedVoices,
+          voices: publicVoices,
           busy: !!active,
           maxChars,
           ttlHours,
@@ -354,10 +369,11 @@ export function createServer() {
           if (active) {
             return json(res, {error: 'Someone else is narrating right now. Please try again in a minute or two.'}, 409);
           }
-          const {text, voice, speed, pause} = body;
+          const {text, voice: voiceId, speed, pause} = body;
+          const voice = installedVoices.find(candidate => candidate.id === voiceId);
           if (
             typeof text !== 'string' || !text.trim() || text.length > maxChars ||
-            !voices.some(candidate => candidate.id === voice) ||
+            !voice ||
             !Number.isFinite(speed) || speed < .65 || speed > 1.5 ||
             !Number.isFinite(pause) || pause < 0 || pause > 2
           ) {
@@ -379,7 +395,7 @@ export function createServer() {
             phase: 'Starting',
             // The cancel request flag: set by /api/cancel, read by run() and generate() to stop.
             cancelled: false,
-            children: [], // piper and ffmpeg while they run
+            children: [], // narrator and encoder while they run
           };
           jobs.set(job.id, job);
           active = job;
