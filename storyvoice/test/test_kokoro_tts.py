@@ -159,41 +159,31 @@ class MainTest(unittest.TestCase):
         previous_handler = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, previous_handler)
 
-    def run_script(self, text):
+    def patch_script_inputs(self, text, output):
         argv = [
             "kokoro_tts.py", "--model", "dummy.onnx", "--voices", "dummy.bin",
             "--voice", "af_test", "--lang", "en-us", "--speed", "1.0",
-            "--pause", str(self.PAUSE), "--output", self.output,
+            "--pause", str(self.PAUSE), "--output", output,
         ]
         stdin = types.SimpleNamespace(buffer=io.BytesIO(text.encode("utf-8")))
+        return mock.patch.multiple(sys, argv=argv, stdin=stdin)
+
+    def run_script(self, text):
         stderr = io.StringIO()
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdin", stdin), \
-                redirect_stderr(stderr):
+        with self.patch_script_inputs(text, self.output), redirect_stderr(stderr):
             with self.assertRaises(SystemExit) as raised:
                 runpy.run_path(str(SCRIPT), run_name="__main__")
         return raised.exception.code, stderr.getvalue()
 
     def run_script_to_completion(self, text):
-        argv = [
-            "kokoro_tts.py", "--model", "dummy.onnx", "--voices", "dummy.bin",
-            "--voice", "af_test", "--lang", "en-us", "--speed", "1.0",
-            "--pause", str(self.PAUSE), "--output", self.output,
-        ]
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(text.encode("utf-8")))
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdin", stdin):
+        with self.patch_script_inputs(text, self.output):
             runpy.run_path(str(SCRIPT), run_name="__main__")
 
     def run_script_raw(self, text):
-        argv = [
-            "kokoro_tts.py", "--model", "dummy.onnx", "--voices", "dummy.bin",
-            "--voice", "af_test", "--lang", "en-us", "--speed", "1.0",
-            "--pause", str(self.PAUSE), "--output", "-",
-        ]
-        stdin = types.SimpleNamespace(buffer=io.BytesIO(text.encode("utf-8")))
         stdout = types.SimpleNamespace(buffer=io.BytesIO())
         stderr = io.StringIO()
         code = 0
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stdin", stdin), \
+        with self.patch_script_inputs(text, "-"), \
                 mock.patch.object(sys, "stdout", stdout), redirect_stderr(stderr):
             try:
                 runpy.run_path(str(SCRIPT), run_name="__main__")

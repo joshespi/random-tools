@@ -74,14 +74,14 @@ def main():
     if not sentences:
         fail("no speakable text in input")
 
-    import onnxruntime as ort
-    from kokoro_onnx import Kokoro
-
     raw = args.output == "-"
     if raw:
         # Keep stdout for PCM only: any stray print from a library goes to stderr.
         pcm_out = sys.stdout.buffer
         sys.stdout = sys.stderr
+
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
 
     # onnxruntime sizes its thread pool from the host's core count, not the
     # container's CPU quota. On a 2-CPU quota that oversubscribes and runs
