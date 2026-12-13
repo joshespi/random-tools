@@ -17,9 +17,11 @@ services:
       SV_MAX_CHARS: ${SV_MAX_CHARS:-20000}
       SV_PER_IP_PER_HOUR: ${SV_PER_IP_PER_HOUR:-5}
       SV_GLOBAL_PER_HOUR: ${SV_GLOBAL_PER_HOUR:-30}
+      SV_CANCEL_REFUND_SECONDS: ${SV_CANCEL_REFUND_SECONDS:-30}
       SV_AUDIO_TTL_HOURS: ${SV_AUDIO_TTL_HOURS:-24}
-      # Kokoro sizes its thread pool from this; keep it equal to the cpus limit below.
-      OMP_NUM_THREADS: ${SV_CPUS:-2}
+      # Same value as the cpus limit below. Kokoro rounds it down to size its thread
+      # pool, so a fraction like 1.5 is fine; OMP_NUM_THREADS keeps the Dockerfile's whole 2.
+      SV_CPUS: ${SV_CPUS:-2}
     volumes: [storyvoice-audio:/app/audio]
     # Keeps a long narration from starving web on the same host.
     cpus: ${SV_CPUS:-2}
