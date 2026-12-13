@@ -1,8 +1,6 @@
+> Delete this file once every section below is done (or moved elsewhere). Remove a section as soon as it's completed.
+
 # Storyvoice and Picker test follow-ups
-
-## Run the Kokoro unit suite in CI
-
-Run `python3 -m unittest discover -s test` in `storyvoice/` for sentence splitting. In the Docker build job, mount `storyvoice/test` read-only and run the suite with `/opt/tts/bin/python` to exercise WAV and PCM output with numpy and soundfile installed.
 
 ## Cover Picker reel timing and Storyvoice Unicode previews in the browser
 

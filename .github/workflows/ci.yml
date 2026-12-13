@@ -76,6 +76,11 @@ jobs:
       - name: Test Storyvoice server
         run: cd storyvoice && node --test
 
+      # Sentence splitting only; the audio tests skip without numpy and
+      # soundfile and run in the docker-build job instead.
+      - name: Test Kokoro script
+        run: cd storyvoice && python3 -m unittest discover -s test
+
   docker-build:
     name: Docker image builds
     runs-on: ubuntu-latest
@@ -102,6 +107,16 @@ jobs:
             web.cache-to=type=gha,scope=web,mode=max
             storyvoice.cache-from=type=gha,scope=storyvoice
             storyvoice.cache-to=type=gha,scope=storyvoice,mode=max
+
+      # Runs the Kokoro suite with the image's own venv, so the WAV and PCM
+      # output tests run against the real numpy and soundfile.
+      - name: Test Kokoro script in the image
+        run: >-
+          docker run --rm
+          -v "$PWD/storyvoice/test:/app/test:ro"
+          --entrypoint /opt/tts/bin/python
+          ${{ env.COMPOSE_PROJECT_NAME }}-storyvoice:latest
+          -m unittest discover -s /app/test
 
       # Starts the stack for real: storyvoice must go healthy, and the web
       # container must serve the home page and proxy to the sidecar. Apache
