@@ -52,7 +52,7 @@ process.stdin.on('end', () => {
 `;
 
 const SV_KEYS = ['SV_ALLOWED_HOSTS', 'SV_MAX_CHARS', 'SV_PER_IP_PER_HOUR',
-  'SV_GLOBAL_PER_HOUR', 'SV_AUDIO_TTL_HOURS', 'SV_AUDIO_DIR', 'PYTHON_BIN', 'FFMPEG_BIN', 'SV_FAKE_LOG'];
+  'SV_GLOBAL_PER_HOUR', 'SV_CANCEL_REFUND_SECONDS', 'SV_AUDIO_TTL_HOURS', 'SV_AUDIO_DIR', 'PYTHON_BIN', 'FFMPEG_BIN', 'SV_FAKE_LOG'];
 
 // Creates a server with the given env on a random port, in a fresh temp dir.
 export async function startServer(env = {}, {kokoro = true} = {}) {
@@ -139,12 +139,14 @@ export const post = (request, urlPath, data, headers = {}) => request({
   body: typeof data === 'string' ? data : JSON.stringify(data),
 });
 
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 // Polls /api/jobs/<id> until the job leaves the running state (gives up after ~maxMs).
 export async function waitForJob(request, id, maxMs = 5000) {
   for (let i = 0; i < maxMs / 25; i++) {
     const {body} = await request({path: `/api/jobs/${id}`});
     if (['ready', 'error', 'cancelled'].includes(body?.state)) return body;
-    await new Promise(resolve => setTimeout(resolve, 25));
+    await sleep(25);
   }
   throw new Error(`job ${id} did not finish`);
 }

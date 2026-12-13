@@ -13,9 +13,11 @@ const port = Number(process.env.PORT || 43187);
 const origin = `http://127.0.0.1:${port}`;
 const envList = (name, fallback) =>
   (process.env[name] ?? fallback).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-const envNum = (name, fallback) => {
-  const n = Number(process.env[name]);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+// allowZero lets 0 through as a real setting (e.g. "never refund"); a blank value still falls back.
+const envNum = (name, fallback, {allowZero = false} = {}) => {
+  const raw = process.env[name];
+  const n = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(n) && (n > 0 || (allowZero && n === 0)) ? n : fallback;
 };
 
 const MINUTE = 60 * 1000;
@@ -205,6 +207,7 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
   const maxChars = envNum('SV_MAX_CHARS', 20000);
   const perIpPerHour = envNum('SV_PER_IP_PER_HOUR', 5);
   const globalPerHour = envNum('SV_GLOBAL_PER_HOUR', 30);
+  const cancelRefundMs = envNum('SV_CANCEL_REFUND_SECONDS', 30, {allowZero: true}) * 1000; // a cancel this late or later counts; 0 refunds nothing
   const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
   // A single code point can require two JSON Unicode escapes (12 characters).
   const rawBodyLimit = Math.max(450000, maxChars * 12 + 10000);
@@ -311,7 +314,8 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
       await Promise.all([unlink(partial).catch(() => {}), unlink(mp3).catch(() => {})]);
       job.state = job.cancelled ? 'cancelled' : 'error';
       job.error = job.cancelled ? 'Generation cancelled.' : (e.code ? FAILED : e.message);
-      if (job.cancelled) refundStart(job.start);
+      // Only an early cancel gives its start back; judged by when it was requested, not when the engines stopped.
+      if (job.cancelled && job.cancelledAt - job.start.at < cancelRefundMs) refundStart(job.start);
     } finally {
       job.finishedAt = Date.now();
       active = null;
@@ -416,6 +420,7 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
             phase: 'Starting',
             // The cancel request flag: set by /api/cancel, read by run() and generate() to stop.
             cancelled: false,
+            cancelledAt: 0, // when /api/cancel first arrived; decides the quota refund
             children: [], // narrator and encoder while they run
             start: {ip, at: now},
           };
@@ -429,6 +434,7 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
         if (pathname === '/api/cancel') {
           const job = jobs.get(body.id);
           if (job && job === active) {
+            if (!job.cancelled) job.cancelledAt = Date.now();
             job.cancelled = true;
             stopJob(job);
           }

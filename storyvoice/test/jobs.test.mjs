@@ -3,7 +3,7 @@ import {test, describe} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, utimesSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {startServer, post, waitForJob, VALID, canSpawnFakes} from './helpers.mjs';
+import {startServer, post, waitForJob, sleep, VALID, canSpawnFakes} from './helpers.mjs';
 
 const HOUR = 60 * 60 * 1000;
 const skip = !canSpawnFakes && 'fake piper/ffmpeg scripts need a shebang (Linux/macOS)';
@@ -12,7 +12,7 @@ const skip = !canSpawnFakes && 'fake piper/ffmpeg scripts need a shebang (Linux/
 // set up its signal handling first).
 async function waitForPartial(audioDir, id) {
   const mp3 = path.join(audioDir, id + '.mp3.part');
-  for (let i = 0; i < 200 && !existsSync(mp3); i++) await new Promise(resolve => setTimeout(resolve, 25));
+  for (let i = 0; i < 200 && !existsSync(mp3); i++) await sleep(25);
   assert.equal(existsSync(mp3), true);
   return mp3;
 }
@@ -279,6 +279,34 @@ describe('rate limits', {skip}, () => {
     } finally {
       await sv.close();
     }
+  });
+
+  // Starts a SLOW job, cancels it after waitMs, then returns the status of the next start (limit 1/hour).
+  async function nextStartAfterCancel(env, waitMs) {
+    const sv = await startServer({SV_PER_IP_PER_HOUR: '1', ...env});
+    try {
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'SLOW story'});
+      await waitForPartial(sv.audioDir, id);
+      await sleep(waitMs);
+      await post(sv.request, '/api/cancel', {id});
+      assert.equal((await waitForJob(sv.request, id)).state, 'cancelled');
+      return (await post(sv.request, '/api/generate', VALID)).status;
+    } finally {
+      await sv.close();
+    }
+  }
+
+  test('a cancel inside the refund window gives its start back', async () => {
+    assert.equal(await nextStartAfterCancel({}, 0), 202);
+  });
+
+  test('a cancel after the refund window still counts against the limit', async () => {
+    // The sleep is a floor, so the cancel always lands at least 150 ms after a 50 ms window.
+    assert.equal(await nextStartAfterCancel({SV_CANCEL_REFUND_SECONDS: '0.05'}, 150), 429);
+  });
+
+  test('SV_CANCEL_REFUND_SECONDS=0 refunds nothing, even an immediate cancel', async () => {
+    assert.equal(await nextStartAfterCancel({SV_CANCEL_REFUND_SECONDS: '0'}, 0), 429);
   });
 });
 

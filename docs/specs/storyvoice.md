@@ -55,7 +55,7 @@ The server lists a voice only if its model files exist in the image. Order is fi
 
 - "Generate narration" sends the whole text.
 - "Try the opening first" sends only the opening of the text. If the text is longer than 500 characters, the page takes the first 500, cuts at the last `. `, `! ` or `? ` if that is past character 150, otherwise at the last space.
-- The server cannot tell the two apart. A preview is a normal request: it counts against the rate limits (unless cancelled) and takes the one job slot.
+- The server cannot tell the two apart. A preview is a normal request: it counts against the rate limits (unless cancelled early, see `SV_CANCEL_REFUND_SECONDS`) and takes the one job slot.
 - The result panel labels the audio "Opening sample" or "Full passage", with the voice name and "Deleted after N hours". The download file is named from the title (letters, digits, spaces and hyphens only; `story` if nothing is left), with `-sample` for previews, plus `.mp3`.
 
 ### Progress, cancel and retry
@@ -156,7 +156,7 @@ The checks run in this order: Host, Origin, content type, body size, JSON parse,
 
 ### `POST /api/cancel`
 
-Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start is then given back to the rate limits.
+Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start may then be given back to the rate limits (early cancels only, see Limits and timing).
 
 ### `GET /audio/<id>.mp3` and `HEAD /audio/<id>.mp3`
 
@@ -202,17 +202,18 @@ A job that fails after it started reports `state: "error"` with "Could not creat
 
 ### Environment variables
 
-Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` through; the others are set in the Dockerfile or are for tests.
+Defaults shown. The compose file passes the `SV_*` limits and `SV_CPUS` through; the others are set in the Dockerfile or are for tests.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SV_MAX_CHARS` | 20000 | Max characters of text per request, counted in Unicode code points (an emoji is one). Also sets the raw body cap: `max(450000, SV_MAX_CHARS * 12 + 10000)` characters (JSON `\uXXXX` escapes can grow a character up to 12 times, since an emoji takes two) |
 | `SV_PER_IP_PER_HOUR` | 5 | Starts per IP per rolling hour (previews count) |
 | `SV_GLOBAL_PER_HOUR` | 30 | Starts per rolling hour, all visitors |
+| `SV_CANCEL_REFUND_SECONDS` | 30 | Refund window for cancels, see Limits and timing. `0` refunds nothing; a very large value refunds every cancel |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before an MP3 is deleted, and before a failed or cancelled job is forgotten |
-| `SV_CPUS` | 2 | Compose only. CPU cap for the sidecar container; also becomes `OMP_NUM_THREADS` |
+| `SV_CPUS` | 2 | CPU cap for the sidecar container (compose `cpus:`); may be fractional. Compose also passes it in, and Kokoro uses it rounded down (at least 1) as its thread count |
 | `SV_MEM_LIMIT` | 1536m | Compose only. Memory cap for the sidecar container |
-| `OMP_NUM_THREADS` | 2 | Kokoro's thread count (set from `SV_CPUS` by compose; Dockerfile default 2) |
+| `OMP_NUM_THREADS` | 2 | Dockerfile default. Kokoro's thread count only when `SV_CPUS` is not set |
 | `SV_ALLOWED_HOSTS` | `storyvoice:43188,127.0.0.1:43188,localhost:43188` | Comma-separated Host header allowlist |
 | `SV_AUDIO_DIR` | `<app dir>/audio` | Where MP3s are written (mainly tests; compose mounts a volume at `/app/audio`) |
 | `SV_VOICES_DIR` | `<app dir>/voices` | Where voice models are read (mainly tests) |
@@ -221,7 +222,7 @@ Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` 
 | `HOST` | `127.0.0.1` (Dockerfile: `0.0.0.0`) | Address the server listens on |
 | `PORT` | 43187 (Dockerfile: 43188) | Port the server listens on |
 
-A numeric variable that is missing, not a number, or not above 0 falls back to its default.
+A numeric variable that is missing, not a number, or not above 0 falls back to its default (`SV_CANCEL_REFUND_SECONDS` also accepts 0).
 
 ### Limits and timing
 
@@ -237,7 +238,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 | Speed / pause | 0.65 to 1.5 / 0 to 2 s |
 
 - The client IP is the last entry of `X-Forwarded-For` (the one Apache added), else the socket address. Behind another proxy or CDN, every visitor can look like one IP unless Apache uses `RemoteIPHeader` (see README).
-- A cancelled job does not count against the rate limits: when it reaches `cancelled`, its one start is removed from both the per-IP and global windows. Failed and finished jobs still count.
+- An early cancel does not count against the rate limits: if `POST /api/cancel` was received less than `SV_CANCEL_REFUND_SECONDS` after the job's start, then when the job reaches `cancelled` its one start is removed from both the per-IP and global windows. The time of the cancel request decides, not when the child processes exit. A later cancel, and failed and finished jobs, still count.
 
 ### Security guards
 

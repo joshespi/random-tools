@@ -17,15 +17,6 @@ Follow-ups found while reviewing the Storyvoice sidecar (`storyvoice/`, `src/sto
 
 Code done and machine-checked 2026-12-11 against the real image: stdout is PCM-only for Piper and Kokoro, cancel and timeout kill every child and leave no MP3, Piper is ~13% faster at 20k chars (Kokoro unchanged). Left: a human listens to the streaming samples against the old WAV-then-ffmpeg samples (same text) and confirms they sound the same. Samples (gitignored, local only): `localonly/storyvoice-samples/*.mp3` (streaming) vs `localonly/storyvoice-samples/before/*.mp3` (old path); 20k/5k narrations in `localonly/storyvoice-samples/long/`. Runs are not bit-exact (Piper adds random noise, Kokoro varies run to run), so compare by ear.
 
-## Decide how cancelled narration counts toward quotas
-
-- **Why.** `working` refunds every cancelled start. A cancellation late in a job gives back the same quota as an immediate cancellation, even though the job already used the sidecar's single narration slot.
-- **Where.** `storyvoice/server.mjs`, especially `refundStart` and `generate`, and `docs/specs/storyvoice.md` under Limits and timing. The local `origin/main` implementation counts cancelled starts.
-- **Proposed approach.** Agree whether to count all cancellations or refund only early cancellations. Consider shipping a default-off setting first if the policy needs a trial.
-- **Door.** One-way once enabled because the policy affects live per-IP and global quotas. Users who cancel late may get `429` on a retry. Reverting restores future refunds, and already-counted starts age out within an hour.
-- **Risks and open questions.** Decide what counts as an early cancellation and how to handle multiple users behind one IP. Verify the policy against existing cancellation tests before rollout.
-- **Suggested scope.** Limit this decision to cancellation accounting and its documented behavior. Keep the job slot and timeout rules as they are.
-
 ## Check job polling across a mixed-version deploy
 
 - **Why.** An open Storyvoice tab on the original client still reads `status`. `working` sends `state` and `phase`. The merged client reads `audio`, while earlier working-branch tabs read `url` for the finished MP3.
