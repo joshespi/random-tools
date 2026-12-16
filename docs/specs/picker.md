@@ -1,226 +1,174 @@
 # Weighted Picker spec
 
-Source of truth for what `src/picker.php` and `src/assets/picker-core.js` do. If the code and this file disagree, fix one of them.
-
-## Overview
-
-A single-page tool. Options have weights; the tool picks one at random, favouring higher weights. All state lives in the browser's `localStorage`. Nothing is sent to the server.
-
-## Behaviors
-
-### Sets
-
-- A set is a named list of options. Set names are unique (exact match); creating or renaming to a taken name is rejected with a toast.
-- Users can create, rename, and delete sets. The last remaining set cannot be deleted.
-- "Reset to defaults" (after confirmation) replaces everything with the default `Lunch` set and clears history.
-- The current set and the "don't repeat last pick" toggle are persisted.
-- Renaming a set keeps its id, so its history and settings follow it.
-
-### Options
-
-- Fields: name, integer weight, optional day-of-week bonuses, optional location (lat/lng), optional area.
-- Weight is a whole number, 0 or more. Invalid input becomes 1. New options added by hand default to weight 1.
-- Weight 0 means skipped always. A day bonus cannot revive it.
-- Day bonuses are whole numbers added to the base weight on that weekday. Effective weight is `max(0, base + bonus)`. An effective weight of 0 means skipped today.
-- Option names inside a set must be unique when renamed (rejected with a toast). Adding an option by hand or importing does not check for duplicate names.
-- Renaming an option keeps its id, so its history still counts toward decay.
-
-### Pick
-
-- Effective weight of an option: `eff = max(0, base + dayBonus) * decayFactor * distanceFactor` (base 0 gives 0).
-- One option is chosen with probability `eff / sum(eff)` over options with `eff > 0`.
-- If no option has `eff > 0`, nothing is picked and a message is shown.
-- "Don't repeat last pick": when on, the option most recently picked in this set is left out, unless that would leave nothing to pick from.
-- After the pick, a slot-reel animation (about 1.5 s) lands on the result, then a history entry is added.
-- History holds the most recent 200 picks across all sets. The oldest entry is dropped first. "Clear history" empties it.
-
-### Decay (per set, off by default)
-
-Decay lowers the weight of options picked recently. A half-life is the time it takes an effect to fall to half strength.
-
-- Each past pick of the option (same set, same option id) multiplies its weight by `1 - strength * 0.5^(daysAgo / halfLifeDays)`.
-- `daysAgo` is measured from the pick's timestamp to now, in days, never below 0.
-- Picks older than 5 half-lives are ignored.
-- Strength: 0 to 100% (stored as 0 to 1). Default 60%.
-- Half-life: 0.1 to 365 days. Default 3.
-- Values outside the ranges are clamped; non-numbers fall back to the default.
-
-### Distance (per set, off by default)
-
-- Factor: `0.5^(miles / halfMiles)`, where `miles` is the haversine distance from the origin to the option. Haversine is the standard formula for straight-line distance between two lat/lng points on a sphere; the earth radius used is 3958.8 miles.
-- `halfMiles`: 0.1 to 1000 (clamped). Default 3.
-- Origin is one of:
-  - `me`: browser geolocation, requested when the user clicks "Use my location". Never persisted.
-  - a saved named origin (name plus lat/lng) stored in the set's settings.
-  - another option in the set that has coordinates.
-- Factor is 1 when the option has no coordinates, or the origin has no location (for example `me` before location is shared, or after a page reload).
-- Saved origins need a name and valid coordinates. Deleting the selected origin switches the origin to `me`.
-
-### Chance display
-
-- Each option row shows its percent chance today: `eff / sum(eff)`, rounded. Rows with `eff` 0 show "skip".
-- The tooltip shows the breakdown: base, day bonus, decay factor, distance factor (with miles), and the result. Decay and distance parts appear only when those features are on.
-- After a pick, the result shows the chance the picked option had.
-
-### Import and export
-
-- Export: downloads the current set as JSON (format below). The file name is the set name with unsafe characters replaced by `_`, plus `_options.json`.
-- JSON import: file must contain an `options` array. Invalid files are rejected with a toast. Accepts both the old flat shape and the current shape (see Inputs and outputs).
-- CSV import: creates a set named after the file (extension removed). See CSV format.
-- If the imported set's name is already taken, the user is prompted for a new name (default: name + " 2"). Cancelling, or entering another taken name, aborts the import.
-- Imported options with an empty name are dropped. Imported sets become the current set. History is never imported.
-
-## Inputs and outputs
-
-### localStorage
-
-Key `randomizer_picker_v2`:
-
-```json
-{
-  "version": 2,
-  "current": "<setId>",
-  "avoidLast": true,
-  "sets": {
-    "<setId>": {
-      "id": "<setId>",
-      "name": "Lunch",
-      "options": [
-        {
-          "id": "<optionId>",
-          "name": "Thai",
-          "weight": 2,
-          "days": { "5": 3 },
-          "location": { "lat": 40.2338, "lng": -111.6585 },
-          "area": "Downtown"
-        }
-      ],
-      "settings": {
-        "decay": { "on": false, "strength": 0.6, "halfLifeDays": 3 },
-        "distance": { "on": false, "halfMiles": 3, "origin": "me" },
-        "origins": [
-          { "id": "<originId>", "name": "Office", "location": { "lat": 40.2, "lng": -111.6 } }
-        ]
-      }
-    }
-  },
-  "history": [
-    { "setId": "<setId>", "optId": "<optionId>", "set": "Lunch", "pick": "Thai", "ts": 1760000000000 }
-  ]
-}
-```
-
-- Ids are UUIDs from `crypto.randomUUID()`. On plain-http pages (where that is unavailable) a timestamp-plus-random string is used.
-- `days` keys are weekday numbers `0` (Sunday) to `6` (Saturday); values are non-zero whole numbers. A zero bonus is removed.
-- `location` and `area` are omitted when not set.
-- `distance.origin` is `me`, `origin:<originId>`, or `opt:<optionId>`. A `origin:` value that matches no saved origin resets to `me`.
-- `history[].set` and `history[].pick` are names kept for display; decay matches on `setId` and `optId` only.
-- On load, stored state is cleaned: missing ids are generated, settings are clamped to their ranges, a `current` that does not exist becomes the first set. State with no usable sets is treated as missing.
-
-### Migration from v1
-
-Key `randomizer_picker_v1` is read only when no usable v2 state exists. It is never written or deleted, so reverting the code still finds the old data. After migration the result is saved under the v2 key.
-
-v1 shape: `sets` keyed by set name (each value an options array), `settings` keyed by set name, `current` (a set name), `history`, `avoidLast`.
-
-Rules:
-
-- Every set and option gets a new id. Set names stay the same.
-- v1 settings per set are upgraded: `origin:<index>` becomes `origin:<originId>`; `opt:<optionName>` becomes `opt:<optionId>`; origins get ids; flat `lat`/`lng` become `location: { lat, lng }`.
-- Option `area` stays a flat string.
-- Flat `lat`/`lng` on options become `location`. Invalid or blank coordinates mean no location.
-- `current` is mapped by set name; if it does not match, the first set is used.
-- History rows are mapped by set name and option name to `setId`/`optId`. Rows whose set or option no longer exists are kept with `null` ids: they still show in the history list but never count toward decay. Timestamps are kept as is.
-
-### JSON export and import format
-
-Export writes:
-
-```json
-{
-  "id": "<setId>",
-  "name": "Lunch",
-  "options": [ { "id": "...", "name": "Thai", "weight": 2, "days": {}, "location": { "lat": 0, "lng": 0 }, "area": "..." } ],
-  "settings": { "decay": {}, "distance": {}, "origins": [] }
-}
-```
-
-Import accepts that shape and the older one:
-
-- Old shape: no ids; options have flat `lat`/`lng`; `distance.origin` may be `origin:<index>` or `opt:<optionName>`; `settings` may be missing (defaults are used).
-- `id` fields are optional. Any set or option id that is missing, or already used by an existing set or option, is replaced with a new one. A `distance.origin` of `opt:<id>` follows its option's new id.
-- `"lat": null`, blank, or out-of-range coordinates give an option with no location (not 0,0).
-- Settings are clamped as described above.
-- Option fields: `name` (trimmed, required), `weight` (whole number, 0 or more, invalid becomes 1), `days`, `location` or flat `lat`/`lng`, `area` (trimmed, dropped if empty).
-
-### CSV format
-
-First non-blank line is the header. Header names are case-insensitive. Fields can be quoted with `"`; a doubled `""` inside quotes is a literal quote. A leading byte-order mark is ignored.
-
-| Column | Required | Meaning |
-|---|---|---|
-| `destination` | yes | Option name. Rows with a blank name are skipped. |
-| `weight` | no | Whole-number weight. Blank or missing column = 100. An explicit `0` stays 0. Non-numeric = 100. Negative becomes 0. |
-| `area` | no | Area for this row. |
-| `lat` | no | Latitude. |
-| `lng`, `lon`, or `long` | no | Longitude. |
-
-- A location is set only when both a lat and a lng column exist and both values are valid.
-- Area rows: a row whose first cell starts with `./` sets the area (the text after `./`) for the rows below it, until the next `./` row. It is not an option. A row's own `area` cell, if filled, wins over the current area row.
-- Fully blank rows are skipped.
-- If there is no `destination` column, or no usable rows, the import fails with a toast.
-
-Example:
-
-```csv
-destination,weight,lat,lng
-./Downtown
-Thai,,40.2338,-111.6585
-Cafe Rio,50,40.23,-111.66
-./North
-Pizza,0,,
-```
-
-### Accepted coordinate text
-
-Used for the option "location" field and saved origin coordinates.
-
-- Two numbers separated by anything, such as `40.2338, -111.6585` (the Google Maps right-click copy format). Each number is an optional minus sign, digits, and an optional decimal part.
-- Latitude between -90 and 90; longitude between -180 and 180.
-- Blank clears the location. Anything else (not exactly two numbers, out of range) is rejected with a toast.
+Single-page tool (`src/picker.php`, logic in `src/assets/picker-core.js`, DOM in `src/assets/picker.js`). Vanilla JS, all state in browser localStorage. Executable reference: `tests/js/picker-core.test.js`.
 
 ## Constraints
 
-- No server calls. Everything is computed and stored in the browser.
-- Browser geolocation is never stored: not in `localStorage`, not in exports. It is held in memory only.
-- Settings are clamped on load, edit, and import: decay strength 0 to 100%, half-life 0.1 to 365 days, distance half-distance 0.1 to 1000 miles.
-- Weights are whole numbers, 0 or more. Day bonuses are whole numbers (may be negative).
-- History is capped at 200 entries across all sets.
-- Set names are unique. Name collisions on import prompt for a new name.
-- Data lives per browser and per site origin; clearing site data erases it.
+- No server calls. The page only loads static assets; nothing about sets, picks or location is sent anywhere.
+- Browser geolocation ("My location") is held in memory only and never written to storage or exports.
+- Settings are clamped on every load, edit and import (ranges below).
+- A set name must be non-blank and unique; `__proto__` is always rejected as taken.
+- Storage that throws or is blocked is treated as empty; saves fail silently.
+
+## Data model (localStorage `randomizer_picker_v2`)
+
+```
+{ version: 2, current: setId, avoidLast?: bool,
+  history: [{ setId, optId, set, pick, ts }],
+  sets: [{ id, name,
+           options: [{ id, name, weight, days?, location?: {lat,lng}, area? }],
+           settings: { decay: { on, strength, halfLifeDays },
+                       distance: { on, halfMiles, origin: 'me' | 'origin:<id>' | 'opt:<id>' },
+                       origins: [{ id, name, location: {lat,lng} }] } }] }
+```
+
+| Field | Rule |
+|---|---|
+| `weight` | Integer >= 0. `0` = permanently disabled. |
+| `days` | `{0..6: integer}`, 0 = Sunday. Added to base weight on that weekday. Zero bonuses are not stored. Import truncates toward zero; non-numeric/blank entries dropped. |
+| `location` | `{lat, lng}`, `abs(lat) <= 90`, `abs(lng) <= 180`, both finite. Invalid or blank = no location. |
+| `area` | Free-form grouping label, trimmed; absent when blank. |
+| `history.set` / `history.pick` | Names at pick time; shown only when the set/option id no longer exists. |
+| `history.setId` / `optId` | Matching key for decay. May be `null` for migrated rows that could not be matched. |
+| `avoidLast` | Global (not per set). |
+
+Defaults (new set): decay off, strength 0.6, half-life 3 days; distance off, half-miles 3, origin `me`; no saved origins. First run: one set "Lunch" with 15 options.
+
+Load normalization (`normalizeState`): non-object sets dropped; no usable sets = defaults; `version` forced to 2; missing/duplicate set, option and origin ids regenerated; flat `lat`/`lng` on an option folded into `location` then removed; `current` falls back to the first set if it does not exist; settings normalized per set. History is not trimmed on load.
+
+### Migration v1 to v2
+
+The loader also accepts earlier v2 saves whose sets are keyed by id. Earlier
+exports with a set id and no version use the stable-ID import rules.
+
+| Rule | Behavior |
+|---|---|
+| Trigger | No usable v2 state (`sets` array) and a v1 state at `randomizer_picker_v1` (`sets` object keyed by name). |
+| Key handling | v1 key is read only, never written or removed. Result is written to v2 immediately. |
+| Sets | Each name key becomes a set with a new id; settings come from `settings[name]`. |
+| Options | New `id`; flat `lat`/`lng` become `location` (dropped if invalid); other fields kept. |
+| Origin refs | `origin:<index>` becomes `origin:<id>`; `opt:<name>` becomes `opt:<id>` (first option with that name). Unresolvable refs are kept as-is and show as "(missing origin)". |
+| History | Rows matched to set/option ids by name; unmatched rows keep names with `null` ids and no longer affect decay. |
+| `current` | Mapped by name, else the first set. `avoidLast` carried if present. |
+| Neither key | Defaults. |
+
+## Behavior
+
+### Effective weight
+
+For option `o` on weekday `d`, per set:
+
+```
+base = o.weight
+day  = o.days[d] or 0
+eff  = base > 0 ? max(0, base + day) * decay * distance : 0
+```
+
+- `base == 0`: always skipped; a day bonus cannot revive it (decision: weight 0 means permanently disabled).
+- `base > 0` and `base + day <= 0`: skipped today only (decision: distinct from weight 0).
+- Option is pickable iff `eff > 0`.
+
+### Weights
+
+- Integers only. Parsing (`parseWeight`, manual edit, JSON import) uses `parseFloat` then rounds to nearest (`0.5` -> 1, `2.7` -> 3); negatives -> 0; unparsable -> 1. (Decision: round, not truncate.)
+- Manual add default weight: 1 (new-option field, min 0).
+- Day-bonus UI input uses `parseInt` (blank/invalid = 0 = removed). Bonuses may be negative.
+
+### Pick
+
+- Weighted random over `eff` of all pickable options. No pickable options: message ("Add at least one option first." when the set is empty, otherwise "All options skipped today"), no history entry.
+- Option "Don't repeat last pick" (`avoidLast`): excludes the set's most recent pick (by option id) when more than one option is pickable and at least one other remains.
+- On completion (slot reel ~1.5 s; instant under reduced motion) a history entry `{setId, optId, set, pick, ts: now}` is appended. The pick is logged under the set it started from.
+- History is capped at 200 entries across all sets (global); oldest dropped first. (Decision: keep the global cap, not per set.)
+- History is recorded whether or not decay is on. "Clear pick history" empties it; "Reset" restores default state.
+- Chance display: per option `round(eff / sum(eff) * 100)%`, or "skip" when `eff == 0`; tooltip lists base, day bonus, decay and distance factors and the result.
+
+### Decay (per set, default off)
+
+For each past pick of the option in the same set (matched by `setId` + `optId`):
+
+```
+daysAgo = max(0, (now - ts) / 86400000)
+decay  *= 1 - strength * 0.5 ^ (daysAgo / halfLifeDays)
+```
+
+- Picks with `daysAgo > 5 * halfLifeDays` (or non-finite `ts`) are ignored.
+- Multiple picks multiply.
+- Renaming an option or set keeps its decay. Deleting and re-adding an option under the same name gives a new id and does not inherit history.
+
+### Distance (per set, default off)
+
+```
+distance = 0.5 ^ (miles / halfMiles)
+```
+
+`miles` is the haversine distance (earth radius 3958.8 mi) from the origin to the option.
+
+- Factor is 1 when the option has no location or the origin does not resolve (the tooltip says "distance 1 (no location or origin)"; a "no location" badge shows when distance is on and the option lacks coordinates).
+- Origin (`distance.origin`): `me` = browser geolocation; `origin:<id>` = saved origin; `opt:<id>` = an option of the set with a location.
+- Deleting the selected saved origin resets the origin to `me`. A reference that no longer resolves stays stored and is shown as "(missing origin)".
+- "Use my location" always switches the origin to `me`, even when a saved origin was selected (decision: keep as today). On denial/failure a toast is shown and nothing changes.
+
+### Settings clamps (`normalizeSettings`)
+
+| Setting | Stored | Clamp | Default | UI |
+|---|---|---|---|---|
+| `decay.strength` | fraction | 0 to 1 | 0.6 | 0 to 100 %, step 5 |
+| `decay.halfLifeDays` | days | 0.1 to 365 | 3 | min 0.1, step 0.5 |
+| `distance.halfMiles` | miles | 0.1 to 1000 | 3 | min 0.1, step 0.5 |
+| `distance.origin` | string | must match `me`, `origin:<non-empty>` or `opt:<non-empty>` | `me` | select |
+
+Out-of-range numbers are clamped; blank or non-numeric values fall back to the default. Saved origins need a non-blank trimmed name and a valid location, otherwise they are dropped; they accept `{id,name,location}` or flat `{name,lat,lng}`.
+
+### Sets
+
+- Create, rename, delete (the last set cannot be deleted), reset to defaults (all sets and history), switch.
+- Option names within a set must be unique (rename to an existing name is rejected with a toast).
+
+## Inputs and outputs
+
+### Coordinate text (`parseLatLng`)
+
+| Input | Result |
+|---|---|
+| Blank | `null` (clears the location) |
+| Exactly two numbers matching `-?\d+(\.\d+)?` anywhere in the text, e.g. `40.2338, -111.6585` | `{lat, lng}` if in range |
+| Anything else (one number, three numbers, out of range) | Invalid: toast, field reverts |
+
+Separator is irrelevant (comma, space, other text). Exponents and leading `+` are not recognized. Display format is `lat, lng`.
+
+### JSON export
+
+One set: `{ version: 2, id, name, options, settings }` (options and settings exactly as stored, including saved origins). Filename: set name with runs of characters outside `[a-zA-Z0-9-_]` replaced by `_`, plus `_options.json`.
+
+### JSON import
+
+- Accepts v2 exports and v1 exports (no `version`, or below 2). Must be an object with an `options` array, else "invalid or unrecognised JSON format".
+- Options: blank names dropped; names trimmed; `weight` via `parseWeight`; `days` via `normalizeDays`; location read from `location` or flat `lat`/`lng`; `area` trimmed.
+- v1 settings use index/name origin refs (`origin:<n>`, `opt:<name>`), converted as in migration.
+- Ids: v2 ids are kept unless missing or colliding with any existing set/option/origin id (or each other), then regenerated; `distance.origin` references are remapped to follow. v1 imports get all-new ids.
+- Name: trimmed; blank becomes "Imported". If taken, the user is prompted for a new name (default suggestion `<name> 2`); cancel or blank aborts the import. The imported set becomes the current set.
+- History is not part of an export.
+
+### CSV import
+
+Header row is the first non-blank line, case-insensitive, comma-separated, double-quote escaping (`""`), BOM stripped. No `destination` column = nothing imported.
+
+| Column | Required | Rule |
+|---|---|---|
+| `destination` | yes | Option name; blank rows skipped. |
+| `weight` | no | Blank or column absent = 100 (intentional). Explicit `0` stays 0. Numbers rounded, negatives -> 0. Non-numeric -> 100. |
+| `area` | no | Per-row area; overrides the current `./` area. |
+| `lat` | no | Used only when both `lat` and a lng column are present and both cells non-blank; validated as a location (invalid = no location). |
+| `lng` / `lon` / `long` | no | First matching column wins. |
+
+Row convention: a row whose first cell starts with `./` sets the area for all following rows (text after `./`, trimmed; `./` alone clears it) and is not an option. Blank rows are skipped. (Decision: `./Area` rows are intentional.) The set is named after the file (extension removed) and then goes through the JSON import rules (name collision prompt, new ids, default settings). Zero destinations: "no destinations found in CSV".
+
+The origin of the CSV format is not documented.
 
 ## Out of scope
 
-- Syncing between devices.
-- Accounts.
+- Syncing between devices, accounts.
 - Map display.
-
-## Manual release checks
-
-Run by hand in the browser until there are E2E (end-to-end) tests.
-
-- Rename an option that has history with decay on: its chance stays reduced.
-- Rename an option to another option's name: rejected with a toast.
-- Rename a set: history and settings follow it.
-- Delete a saved origin above the selected one: selection stays on the same origin.
-- Import JSON with `"lat": null`: option shows no location.
-- Import an old (v1-style, flat lat/lng, no ids) JSON export: imports correctly.
-- Import CSV with `./Area` rows and blank weights.
-- First load with only old v1 data: sets, settings and history carry over; v1 key unchanged.
-
-## Open questions (owner)
-
-- Where did the CSV format come from (an existing spreadsheet export)? Is the `./Area` row convention and blank weight = 100 intentional, given manual adds default to weight 1?
-- Should history be capped per set instead of 200 across all sets? With many sets, decay data for a set can fall off early.
-- Should "Use my location" switch the origin to "My location" even when a saved origin was selected?
-- Is weight 0 meant as "disabled" permanently, distinct from "skipped today"?
+- Per-set history cap.
+- Storing the user's location.

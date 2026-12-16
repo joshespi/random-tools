@@ -1,6 +1,6 @@
 import http from 'node:http';
-import {readdir, unlink, mkdir, stat} from 'node:fs/promises';
-import {existsSync, readFileSync, createReadStream} from 'node:fs';
+import {readdir, rename, unlink, stat} from 'node:fs/promises';
+import {existsSync, mkdirSync, createReadStream, readFileSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -13,34 +13,24 @@ const port = Number(process.env.PORT || 43187);
 const origin = `http://127.0.0.1:${port}`;
 const envList = (name, fallback) =>
   (process.env[name] ?? fallback).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-const envNum = (name, fallback) => {
-  const n = Number(process.env[name]);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+// allowZero lets 0 through as a real setting (e.g. "never refund"); a blank value still falls back.
+const envNum = (name, fallback, {allowZero = false} = {}) => {
+  const raw = process.env[name];
+  const n = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(n) && (n > 0 || (allowZero && n === 0)) ? n : fallback;
 };
 
-// Host header allowlist (DNS-rebinding guard). The compose service name is how Apache reaches us.
-const allowedHosts = new Set(envList('SV_ALLOWED_HOSTS', 'storyvoice:43188,127.0.0.1:43188,localhost:43188'));
-// Public path prefix Apache mounts us under; job URLs are returned with it.
-const publicPrefix = (process.env.SV_PUBLIC_PREFIX ?? '/storyvoice').replace(/\/+$/, '');
-const maxChars = envNum('SV_MAX_CHARS', 20000);
-const perIpPerHour = envNum('SV_PER_IP_PER_HOUR', 5);
-const globalPerHour = envNum('SV_GLOBAL_PER_HOUR', 30);
-const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/kokoro/ffmpeg run
 const CLEANUP_EVERY_MS = 15 * MINUTE;
-const MAX_TITLE = 150; // matches the page's maxlength
-const MAX_JOBS_KEPT = 100;
-// Raw JSON body cap: \uXXXX escapes can grow each character up to 12x (two for an emoji), plus room for the other fields.
-const rawBodyLimit = Math.max(450000, maxChars * 12 + 10000);
-const audioTtlMs = ttlHours * HOUR;
-const audioDir = process.env.SV_AUDIO_DIR || path.join(root, 'audio');
-const voicesDir = process.env.SV_VOICES_DIR || path.join(root, 'voices');
+const MAX_JOBS_KEPT = 100; // floor; the real cap also covers every job the global limit allows within the TTL
+const KILL_GRACE_MS = 5000; // SIGTERM first, then SIGKILL if piper/ffmpeg hasn't exited
+const FINISHED = new Set(['ready', 'error', 'cancelled']); // job.state values other than 'running'
+const FAILED = 'Could not create the audio. Please try again.';
 
 const KOKORO_MODEL = 'kokoro-v1.0.onnx';
 const KOKORO_VOICES = 'voices-v1.0.bin';
-const KOKORO_SAMPLE_RATE = 24000; // what kokoro_tts.py --output - streams
 const kokoroFiles = [KOKORO_MODEL, KOKORO_VOICES];
 const piperFiles = id => [id + '.onnx', id + '.onnx.json'];
 const voices = [
@@ -49,49 +39,40 @@ const voices = [
   {id: 'bf_emma', name: 'Emma', description: 'British English · clear', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
   {id: 'am_michael', name: 'Michael', description: 'American English · male, steady', engine: 'kokoro', lang: 'en-us', files: kokoroFiles},
   {id: 'bm_george', name: 'George', description: 'British English · male, warm', engine: 'kokoro', lang: 'en-gb', files: kokoroFiles},
-  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', engine: 'piper', files: piperFiles('en_US-lessac-medium')},
-  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', engine: 'piper', files: piperFiles('en_GB-alan-low')},
+  {id: 'en_US-lessac-medium', name: 'Lessac', description: 'American English · medium quality', engine: 'piper', files: piperFiles('en_US-lessac-medium'), rate: 22050},
+  {id: 'en_GB-alan-low', name: 'Alan', description: 'British English · compact voice', engine: 'piper', files: piperFiles('en_GB-alan-low'), rate: 16000},
 ];
-// Raw PCM has no header, so ffmpeg needs each voice's rate; Piper keeps it in <id>.onnx.json.
-function sampleRate(voice) {
-  if (voice.engine === 'kokoro') return KOKORO_SAMPLE_RATE;
+// Kokoro uses a fixed sample rate. Piper publishes it in each model's metadata.
+function sampleRate(voice, voicesDir) {
+  if (voice.engine === 'kokoro') return 24000;
   try {
-    const rate = JSON.parse(readFileSync(path.join(voicesDir, voice.id + '.onnx.json'), 'utf8')).audio.sample_rate;
+    const rate = JSON.parse(readFileSync(path.join(voicesDir, voice.id + '.onnx.json'), 'utf8')).audio?.sample_rate;
     if (Number.isInteger(rate) && rate > 0) return rate;
   } catch {}
-  console.error(`Skipping voice ${voice.id}: no audio.sample_rate in its .onnx.json.`);
+  console.error(`Skipping voice ${voice.id}: no valid audio.sample_rate in its .onnx.json.`);
   return null;
 }
-// Voice models are baked into the image, so check for them once.
-const installedVoices = voices
-  .filter(voice => voice.files.every(file => existsSync(path.join(voicesDir, file))))
-  .map(voice => ({...voice, sampleRate: sampleRate(voice)}))
-  .filter(voice => voice.sampleRate);
-// What /api/status shows: the engine details stay server-side.
-const publicVoices = installedVoices.map(({id, name, description}) => ({id, name, description}));
-
-const jobs = new Map();
-let active = null;
 
 const json = (res, data, status = 200) => {
   res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store'});
   res.end(JSON.stringify(data));
 };
 
-// In-memory rolling-hour rate limits (reset on restart).
-export const ipStarts = new Map();
-let globalStarts = [];
+// Asks a child to stop, then force-kills it if it ignores SIGTERM (a hung child never fires close).
+function stop(child) {
+  if (!child?.pid || child.killed || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill();
+  const timer = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+  timer.unref();
+  child.once('close', () => clearTimeout(timer));
+}
+
+// Stops every process a job still has running.
+const stopJob = job => job?.children.forEach(stop);
+
 const prune = (list, now) => list.filter(t => now - t < HOUR);
 const minutesUntil = (list, now) => Math.max(1, Math.ceil((list[0] + HOUR - now) / MINUTE));
 const plural = n => (n === 1 ? '' : 's');
-
-// Drops an IP's starts older than an hour; returns what's left.
-function pruneIp(ip, now) {
-  const kept = prune(ipStarts.get(ip) || [], now);
-  if (kept.length) ipStarts.set(ip, kept);
-  else ipStarts.delete(ip);
-  return kept;
-}
 
 function clientIp(req) {
   const fwd = req.headers['x-forwarded-for'];
@@ -101,48 +82,6 @@ function clientIp(req) {
   }
   return req.socket.remoteAddress || 'unknown';
 }
-
-// Returns an error message if over a limit, otherwise null.
-function checkLimits(ip, now) {
-  globalStarts = prune(globalStarts, now);
-  const mine = pruneIp(ip, now);
-  if (mine.length >= perIpPerHour) {
-    const m = minutesUntil(mine, now);
-    return `You've reached the limit of ${perIpPerHour} narration${plural(perIpPerHour)} per hour. Try again in about ${m} minute${plural(m)}.`;
-  }
-  if (globalStarts.length >= globalPerHour) {
-    const m = minutesUntil(globalStarts, now);
-    return `Storyvoice is very busy right now. Try again in about ${m} minute${plural(m)}.`;
-  }
-  return null;
-}
-
-function recordStart(ip, now) {
-  globalStarts.push(now);
-  const mine = ipStarts.get(ip) || [];
-  mine.push(now);
-  ipStarts.set(ip, mine);
-}
-
-// Gives back one start; equal timestamps are interchangeable, so removing any one match is exact.
-function refundStart({ip, at}) {
-  const drop = list => {
-    const i = list.lastIndexOf(at);
-    if (i !== -1) list.splice(i, 1);
-  };
-  drop(globalStarts);
-  const mine = ipStarts.get(ip);
-  if (mine) {
-    drop(mine);
-    if (!mine.length) ipStarts.delete(ip);
-  }
-}
-
-const charCount = text => {
-  let n = 0;
-  for (const _ of text) n++;
-  return n;
-};
 
 // CSRF guard: the Origin host must match the host the browser used (as forwarded by Apache).
 function sameOrigin(req) {
@@ -160,249 +99,411 @@ function sameOrigin(req) {
   return !!expected && originHost === expected;
 }
 
-// Resolves with a child's exit code (null if it could not start); never rejects.
-function finished(child) {
-  return new Promise(resolve => {
-    child.on('error', () => resolve(null));
-    child.on('close', code => resolve(code));
+// Pipes the narrator's raw audio into ffmpeg. Rejects if either exits non-zero, on
+// cancel, or on a 20-minute timeout; when one fails the other is stopped too.
+function run(job, narrator, ffmpeg, input) {
+  return new Promise((resolve, reject) => {
+    const steps = [narrator, ffmpeg].map(step => ({...step, code: null, done: false}));
+    const [speak, encode] = steps;
+    // Engines can echo the input text on stderr.
+    speak.child = spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
+    encode.child = spawn(encode.command, encode.args, {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
+    job.children = steps.map(step => step.child);
+    let timedOut = false;
+    const stopRest = () => steps.forEach(step => { if (!step.done) stop(step.child); });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopRest();
+    }, JOB_TIMEOUT_MS);
+
+    const finish = (step, code) => {
+      if (step.done) return;
+      step.done = true;
+      step.code = code;
+      job.children = job.children.filter(child => child !== step.child);
+      // A dead encoder can block the narrator; a dead narrator can leave a partial MP3.
+      if (code !== 0) stopRest();
+      if (!steps.every(s => s.done)) return;
+      clearTimeout(timer);
+      if (job.cancelled) reject(new Error('Generation cancelled.'));
+      else if (timedOut) reject(new Error('Narration took too long and was stopped. Try a shorter passage.'));
+      else if (steps.every(s => s.code === 0)) resolve();
+      else {
+        for (const s of steps) {
+          if (s.code !== 0) console.error(`storyvoice job ${job.id}: ${path.basename(s.command)} exited ${s.code}`);
+        }
+        reject(new Error(FAILED));
+      }
+    };
+    for (const step of steps) {
+      step.child.stdin?.on('error', () => {}); // EPIPE if the child dies first; its exit code reports it
+      step.child.stdout?.on('error', () => {});
+      step.child.on('error', e => {
+        // Only a failed spawn ends the step here; a running child still reports through close.
+        if (step.child.pid === undefined) finish(step, e.code || -1);
+      });
+      step.child.on('close', code => finish(step, code));
+    }
+    speak.child.stdout?.pipe(encode.child.stdin);
+    speak.child.stdin.end(input);
   });
 }
 
-// Pipes the engine's raw PCM into the encoder. Rejects if either fails, on cancel, or after 20 minutes;
-// whichever way it ends, both children are stopped.
-async function runPipeline(job, engine, encoder) {
-  // stderr is discarded: it can echo story text, which must not reach job errors or logs.
-  const tts = spawn(engine.command, engine.args, {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
-  const enc = spawn(encoder.command, encoder.args, {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
-  job.children = [tts, enc];
-  let stopping = false;
-  let timedOut = false;
-  let failure = null;
-  const stopAll = () => {
-    stopping = true;
-    for (const child of job.children) child.kill();
-  };
-  const timer = setTimeout(() => {
-    timedOut = true;
-    stopAll();
-  }, JOB_TIMEOUT_MS);
-  // The first child to fail on its own is the cause; the other is then killed, and its exit ignored.
-  const watch = (child, label) => finished(child).then(code => {
-    if (code === 0) return;
-    if (!stopping && !failure) failure = `${label} failed (${code}).`;
-    stopAll();
+// Reads a request body as text, up to limit. Over the limit (by Content-Length up front, or while a
+// chunked body streams) it answers 413 at once with Connection: close and resolves null, but keeps
+// reading and discarding until the request ends: closing with unread input would reset the socket.
+function readBody(req, res, limit) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let over = false;
+    const tooLarge = () => {
+      over = true;
+      raw = '';
+      res.writeHead(413, {'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close'});
+      res.write(JSON.stringify({error: 'This passage is too large.'}));
+      resolve(null);
+    };
+    if (Number(req.headers['content-length']) > limit) tooLarge();
+    req.setEncoding('utf8');
+    req.on('data', part => {
+      if (over) return;
+      raw += part;
+      if (raw.length > limit) tooLarge();
+    });
+    req.on('end', () => (over ? res.end() : resolve(raw)));
+    req.on('error', reject);
   });
-  for (const stream of [tts.stdin, tts.stdout, enc.stdin]) stream?.on('error', () => {});
-  tts.stdout?.pipe(enc.stdin);
-  tts.stdin?.end(engine.input);
-  await Promise.all([watch(tts, 'Audio engine'), watch(enc, 'MP3 encoder')]);
-  clearTimeout(timer);
-  job.children = [];
-  if (job.cancelled) throw new Error('Generation cancelled.');
-  if (timedOut) throw new Error('Narration took too long and was stopped. Try a shorter passage.');
-  if (failure) throw new Error(failure);
 }
 
-async function generate(job, text, voice, speed, pause) {
-  const mp3 = path.join(audioDir, job.id + '.mp3');
-  try {
-    // Speech and encoding run together, so one phase covers both.
-    job.phase = 'Speaking your story';
-    const args = voice.engine === 'kokoro'
-      ? [
-        path.join(root, 'kokoro_tts.py'),
-        '--model', path.join(voicesDir, KOKORO_MODEL),
-        '--voices', path.join(voicesDir, KOKORO_VOICES),
-        '--voice', voice.id,
-        '--lang', voice.lang,
-        '--speed', String(speed),
-        '--pause', String(pause),
-        '--output', '-',
-      ]
-      : [
-        '-m', 'piper',
-        '--model', path.join(voicesDir, voice.id + '.onnx'),
-        '--output_raw',
-        '--length_scale', String(1 / speed),
-        '--sentence_silence', String(pause),
-      ];
-    await runPipeline(
-      job,
-      {command: process.env.PYTHON_BIN || 'python3', args, input: text + '\n'},
-      {
+// Parses a single `bytes=` range against size: {start, end}, 'unsatisfiable', or null to send it all.
+function byteRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start, end;
+  if (!m[1]) {
+    const suffix = Number(m[2]);
+    if (!suffix) return 'unsatisfiable';
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (m[2] && Number(m[2]) < start) return null; // malformed: ignore the header
+  }
+  return start >= size || start > end ? 'unsatisfiable' : {start, end};
+}
+
+// Builds the server from the current env without listening. Tests get cleanup(), ipStarts (the
+// rate-limit map) and jobs on it; killActive() stops a running piper/ffmpeg on shutdown.
+export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join(root, 'voices')} = {}) {
+  voicesDir = path.resolve(voicesDir);
+  const installedVoices = voices
+    .filter(voice => voice.files.every(file => existsSync(path.join(voicesDir, file))))
+    .map(voice => ({...voice, sampleRate: sampleRate(voice, voicesDir)}))
+    .filter(voice => voice.sampleRate);
+  const publicVoices = installedVoices.map(({id, name, description}) => ({id, name, description}));
+  // Host header allowlist (DNS-rebinding guard). The compose service name is how Apache reaches us.
+  const allowedHosts = new Set(envList('SV_ALLOWED_HOSTS', 'storyvoice:43188,127.0.0.1:43188,localhost:43188'));
+  const maxChars = envNum('SV_MAX_CHARS', 20000);
+  const perIpPerHour = envNum('SV_PER_IP_PER_HOUR', 5);
+  const globalPerHour = envNum('SV_GLOBAL_PER_HOUR', 30);
+  const cancelRefundMs = envNum('SV_CANCEL_REFUND_SECONDS', 30, {allowZero: true}) * 1000; // a cancel this late or later counts; 0 refunds nothing
+  const ttlHours = envNum('SV_AUDIO_TTL_HOURS', 24);
+  // A single code point can require two JSON Unicode escapes (12 characters).
+  const rawBodyLimit = Math.max(450000, maxChars * 12 + 10000);
+  const audioTtlMs = ttlHours * HOUR;
+  const audioDir = path.resolve(process.env.SV_AUDIO_DIR || path.join(root, 'audio'));
+  // Keep every job whose MP3 can still be served: at most globalPerHour start per hour within the TTL.
+  const maxJobsKept = Math.max(MAX_JOBS_KEPT, globalPerHour * ttlHours);
+
+  mkdirSync(audioDir, {recursive: true});
+
+  const jobs = new Map();
+  let active = null;
+
+  // In-memory rolling-hour rate limits (reset on restart): start times per client IP, plus '*' for everyone.
+  const starts = new Map();
+  const GLOBAL = '*';
+
+  // Drops a key's starts older than an hour; returns what's left.
+  function recent(key, now) {
+    const kept = prune(starts.get(key) || [], now);
+    if (kept.length) starts.set(key, kept);
+    else starts.delete(key);
+    return kept;
+  }
+
+  // Minutes until the key is under its limit again, or 0 if it already is.
+  function check(key, limit, now) {
+    const list = recent(key, now);
+    return list.length >= limit ? minutesUntil(list, now) : 0;
+  }
+
+  // Returns an error message if over a limit, otherwise null.
+  function checkLimits(ip, now) {
+    let m = check(ip, perIpPerHour, now);
+    if (m) return `You've reached the limit of ${perIpPerHour} narration${plural(perIpPerHour)} per hour. Try again in about ${m} minute${plural(m)}.`;
+    m = check(GLOBAL, globalPerHour, now);
+    if (m) return `Storyvoice is very busy right now. Try again in about ${m} minute${plural(m)}.`;
+    return null;
+  }
+
+  function recordStart(ip, now) {
+    for (const key of [ip, GLOBAL]) starts.set(key, [...(starts.get(key) || []), now]);
+  }
+
+  function refundStart({ip, at}) {
+    for (const key of [ip, GLOBAL]) {
+      const list = starts.get(key);
+      const i = list?.lastIndexOf(at) ?? -1;
+      if (i !== -1) list.splice(i, 1);
+      if (list?.length === 0) starts.delete(key);
+    }
+  }
+
+  // Over the cap, forget the oldest finished job; a running one is never evicted.
+  function evictJobs() {
+    if (jobs.size <= maxJobsKept) return;
+    for (const [id, job] of jobs) {
+      if (job !== active && FINISHED.has(job.state)) {
+        jobs.delete(id);
+        return;
+      }
+    }
+  }
+
+  async function generate(job, text, voice, speed, pause) {
+    const mp3 = path.join(audioDir, job.id + '.mp3');
+    const partial = mp3 + '.part';
+    try {
+      job.phase = 'Speaking your story';
+      const args = voice.engine === 'kokoro'
+        ? [
+          path.join(root, 'kokoro_tts.py'),
+          '--model', path.join(voicesDir, KOKORO_MODEL),
+          '--voices', path.join(voicesDir, KOKORO_VOICES),
+          '--voice', voice.id,
+          '--lang', voice.lang,
+          '--speed', String(speed),
+          '--pause', String(pause),
+          '--output', '-',
+        ]
+        : [
+          '-m', 'piper',
+          '--model', path.join(voicesDir, voice.id + '.onnx'),
+          '--output-raw',
+          '--length_scale', String(1 / speed),
+          '--sentence_silence', String(pause),
+        ];
+      await run(job, {
+        command: process.env.PYTHON_BIN || 'python3',
+        args,
+      }, {
         command: process.env.FFMPEG_BIN || 'ffmpeg',
         args: [
           '-hide_banner', '-loglevel', 'error', '-y',
           '-f', 's16le', '-ar', String(voice.sampleRate), '-ac', '1', '-i', '-',
-          '-codec:a', 'libmp3lame', '-q:a', '2', mp3,
+          '-codec:a', 'libmp3lame', '-b:a', '48k', '-f', 'mp3', partial,
         ],
-      },
-    );
-    job.state = 'ready';
-    job.url = publicPrefix + '/audio/' + job.id + '.mp3';
-  } catch (e) {
-    job.state = job.cancelled ? 'cancelled' : 'error';
-    job.error = e.message;
-    if (job.cancelled && job.start) {
-      refundStart(job.start);
-      job.start = null;
+      }, text + '\n');
+      await rename(partial, mp3);
+      if (job.cancelled) throw new Error('Generation cancelled.');
+      job.state = 'ready';
+      job.audio = job.id + '.mp3';
+    } catch (e) {
+      await Promise.all([unlink(partial).catch(() => {}), unlink(mp3).catch(() => {})]);
+      job.state = job.cancelled ? 'cancelled' : 'error';
+      job.error = job.cancelled ? 'Generation cancelled.' : (e.code ? FAILED : e.message);
+      // Only an early cancel gives its start back; judged by when it was requested, not when the engines stopped.
+      if (job.cancelled && job.cancelledAt - job.start.at < cancelRefundMs) refundStart(job.start);
+    } finally {
+      job.finishedAt = Date.now();
+      active = null;
     }
-    await unlink(mp3).catch(() => {});
-  } finally {
-    job.finishedAt = Date.now();
-    active = null;
   }
-}
 
-// Delete MP3s older than the TTL and forget their jobs, forget failed jobs past the TTL,
-// and drop rate-limit entries for idle IPs.
-export async function cleanup(now = Date.now()) {
-  for (const ip of [...ipStarts.keys()]) pruneIp(ip, now);
-  for (const [id, job] of jobs) {
-    if ((job.state === 'error' || job.state === 'cancelled') && now - job.finishedAt > audioTtlMs) jobs.delete(id);
-  }
-  let names = [];
-  try {
-    names = await readdir(audioDir);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!name.endsWith('.mp3')) continue;
-    const file = path.join(audioDir, name);
+  // Delete MP3s older than the TTL and forget their jobs; delete WAVs left by older versions, which
+  // wrote one per job (none is written now); drop rate-limit entries for idle IPs.
+  async function cleanup(now = Date.now()) {
+    for (const key of starts.keys()) recent(key, now);
+    for (const [id, job] of jobs) {
+      if ((job.state === 'error' || job.state === 'cancelled') && now - job.finishedAt > audioTtlMs) jobs.delete(id);
+    }
+    let names;
     try {
-      const {mtimeMs} = await stat(file);
-      if (now - mtimeMs > audioTtlMs) {
-        await unlink(file);
-        jobs.delete(name.slice(0, -4));
-      }
-    } catch {}
-  }
-}
-// Request handler shares module state (jobs, active, rate limits) across servers from one import.
-export const createServer = () => http.createServer(async (req, res) => {
-  try {
-    if (!allowedHosts.has(String(req.headers.host || '').toLowerCase())) {
-      res.writeHead(403);
-      return res.end();
-    }
-
-    const pathname = new URL(req.url, origin).pathname;
-    if (req.method === 'GET' && pathname === '/api/status') {
-      return json(res, {
-        voices: publicVoices,
-        busy: !!active,
-        maxChars,
-        ttlHours,
-      });
-    }
-
-    if (req.method === 'POST') {
-      if (!sameOrigin(req)) {
-        return json(res, {error: 'Please open Storyvoice from its own page.'}, 403);
-      }
-      if (!req.headers['content-type']?.startsWith('application/json')) {
-        return json(res, {error: 'JSON required.'}, 415);
-      }
-
-      req.setEncoding('utf8');
-      let raw = '';
-      for await (const part of req) {
-        raw += part;
-        if (raw.length > rawBodyLimit) {
-          return json(res, {error: 'This passage is too large.'}, 413);
-        }
-      }
-      let body;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        return json(res, {error: 'Invalid request.'}, 400);
-      }
-
-      if (pathname === '/api/generate') {
-        if (active) {
-          return json(res, {error: 'Someone else is narrating right now. Please try again in a minute or two.'}, 409);
-        }
-        const {text, voice: voiceId, speed, pause, title} = body;
-        const voice = installedVoices.find(candidate => candidate.id === voiceId);
-        if (
-          typeof text !== 'string' || !text.trim() || charCount(text) > maxChars ||
-          !voice ||
-          !Number.isFinite(speed) || speed < .65 || speed > 1.5 ||
-          !Number.isFinite(pause) || pause < 0 || pause > 2 ||
-          typeof title !== 'string' || title.length > MAX_TITLE
-        ) {
-          return json(res, {error: `Check the text and narration settings. Maximum: ${maxChars.toLocaleString('en-US')} characters.`}, 400);
-        }
-
-        const ip = clientIp(req);
-        const now = Date.now();
-        const limited = checkLimits(ip, now);
-        if (limited) {
-          return json(res, {error: limited}, 429);
-        }
-        recordStart(ip, now);
-
-        const job = {
-          id: randomUUID(),
-          title: title || 'Untitled chapter',
-          state: 'running',
-          phase: 'Starting',
-          cancelled: false,
-          children: [],
-          start: {ip, at: now},
-        };
-        jobs.set(job.id, job);
-        if (jobs.size > MAX_JOBS_KEPT) jobs.delete(jobs.keys().next().value);
-        active = job;
-        void generate(job, text, voice, speed, pause);
-        return json(res, {id: job.id}, 202);
-      }
-
-      if (pathname === '/api/cancel') {
-        const job = jobs.get(body.id);
-        if (job && job === active) {
-          job.cancelled = true;
-          for (const child of job.children) child.kill();
-        }
-        return json(res, {ok: true});
-      }
-    }
-
-    if (req.method === 'GET' && pathname.startsWith('/api/jobs/')) {
-      const job = jobs.get(pathname.split('/').pop());
-      return job
-        ? json(res, {id: job.id, state: job.state, phase: job.phase, error: job.error, url: job.url, title: job.title})
-        : json(res, {error: 'Narration not found. The app may have restarted.'}, 404);
-    }
-
-    if (req.method === 'GET' && /^\/audio\/[0-9a-f-]{36}\.mp3$/.test(pathname)) {
-      const file = path.join(audioDir, path.basename(pathname));
-      const {size} = await stat(file);
-      res.writeHead(200, {
-        'Content-Type': 'audio/mpeg',
-        'Content-Length': size,
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      await pipeline(createReadStream(file), res);
+      names = await readdir(audioDir);
+    } catch {
       return;
     }
-
-    json(res, {error: 'Not found'}, 404);
-  } catch (error) {
-    if (res.headersSent) return res.end();
-    const missing = error.code === 'ENOENT';
-    json(res, {error: missing ? 'The requested file was not found.' : 'The app could not complete this request.'}, missing ? 404 : 500);
+    for (const name of names) {
+      const file = path.join(audioDir, name);
+      if (name.endsWith('.wav')) {
+        await unlink(file).catch(() => {});
+        continue;
+      }
+      const partial = /^[0-9a-f-]{36}\.mp3\.part$/.test(name);
+      if (!partial && !name.endsWith('.mp3')) continue;
+      if (active && (name === active.id + '.mp3' || name === active.id + '.mp3.part')) continue;
+      try {
+        const {mtimeMs} = await stat(file);
+        if (now - mtimeMs > audioTtlMs) {
+          await unlink(file);
+          if (!partial) jobs.delete(name.slice(0, -4));
+        }
+      } catch {}
+    }
   }
-});
 
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (!allowedHosts.has(String(req.headers.host || '').toLowerCase())) {
+        res.writeHead(403);
+        return res.end();
+      }
+
+      const pathname = new URL(req.url, origin).pathname;
+      if (req.method === 'GET' && pathname === '/api/status') {
+        return json(res, {
+          voices: publicVoices,
+          busy: !!active,
+          maxChars,
+          ttlHours,
+        });
+      }
+
+      if (req.method === 'POST') {
+        if (!sameOrigin(req)) {
+          return json(res, {error: 'Please open Storyvoice from its own page.'}, 403);
+        }
+        if (!req.headers['content-type']?.startsWith('application/json')) {
+          return json(res, {error: 'JSON required.'}, 415);
+        }
+
+        const raw = await readBody(req, res, rawBodyLimit);
+        if (raw === null) return;
+        let body;
+        try {
+          body = JSON.parse(raw);
+        } catch {}
+        // Every endpoint takes a JSON object; null, numbers, strings and arrays would throw below.
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return json(res, {error: 'Invalid request.'}, 400);
+        }
+
+        if (pathname === '/api/generate') {
+          if (active) {
+            return json(res, {error: 'Someone else is narrating right now. Please try again in a minute or two.'}, 409);
+          }
+          const {text, voice: voiceId, speed, pause} = body;
+          const voice = installedVoices.find(candidate => candidate.id === voiceId);
+          if (
+            typeof text !== 'string' || !text.trim() || [...text].length > maxChars ||
+            !voice ||
+            !Number.isFinite(speed) || speed < .65 || speed > 1.5 ||
+            !Number.isFinite(pause) || pause < 0 || pause > 2
+          ) {
+            return json(res, {error: `Check the text and narration settings. Maximum: ${maxChars.toLocaleString('en-US')} characters.`}, 400);
+          }
+
+          const ip = clientIp(req);
+          const now = Date.now();
+          const limited = checkLimits(ip, now);
+          if (limited) {
+            return json(res, {error: limited}, 429);
+          }
+          recordStart(ip, now);
+
+          const job = {
+            id: randomUUID(),
+            // state drives the page; phase is display text only, while state is 'running'.
+            state: 'running',
+            phase: 'Starting',
+            // The cancel request flag: set by /api/cancel, read by run() and generate() to stop.
+            cancelled: false,
+            cancelledAt: 0, // when /api/cancel first arrived; decides the quota refund
+            children: [], // narrator and encoder while they run
+            start: {ip, at: now},
+          };
+          jobs.set(job.id, job);
+          active = job;
+          evictJobs();
+          void generate(job, text, voice, speed, pause);
+          return json(res, {id: job.id}, 202);
+        }
+
+        if (pathname === '/api/cancel') {
+          const job = jobs.get(body.id);
+          if (job && job === active) {
+            if (!job.cancelled) job.cancelledAt = Date.now();
+            job.cancelled = true;
+            stopJob(job);
+          }
+          return json(res, {ok: true});
+        }
+      }
+
+      if (req.method === 'GET' && pathname.startsWith('/api/jobs/')) {
+        const job = jobs.get(pathname.split('/').pop());
+        return job
+          // audio is the MP3's file name, relative to the audio path beside the API (set once ready).
+          ? json(res, {id: job.id, state: job.state, phase: job.phase, error: job.error, audio: job.audio})
+          : json(res, {error: 'Narration not found. The app may have restarted.'}, 404);
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && /^\/audio\/[0-9a-f-]{36}\.mp3$/.test(pathname)) {
+        const name = path.basename(pathname);
+        if (active && name === active.id + '.mp3') {
+          return json(res, {error: 'The requested file was not found.'}, 404);
+        }
+        const file = path.join(audioDir, name);
+        const {size, mtimeMs} = await stat(file);
+        // Each UUID's MP3 never changes, so the browser may keep it until cleanup deletes it.
+        const maxAge = Math.max(0, Math.floor((mtimeMs + audioTtlMs - Date.now()) / 1000));
+        const headers = {
+          'Content-Type': 'audio/mpeg',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': `private, max-age=${maxAge}`,
+          'X-Content-Type-Options': 'nosniff',
+        };
+        // Safari needs byte ranges to play <audio>, and seeking uses them.
+        const range = byteRange(req.headers.range, size);
+        if (range === 'unsatisfiable') {
+          res.writeHead(416, {...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': 0});
+          return res.end();
+        }
+        if (range) {
+          res.writeHead(206, {
+            ...headers,
+            'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
+            'Content-Length': range.end - range.start + 1,
+          });
+        } else {
+          res.writeHead(200, {...headers, 'Content-Length': size});
+        }
+        if (req.method === 'HEAD') return res.end();
+        await pipeline(createReadStream(file, range || {}), res);
+        return;
+      }
+
+      json(res, {error: 'Not found'}, 404);
+    } catch (error) {
+      if (res.headersSent) return res.end();
+      const missing = error.code === 'ENOENT';
+      json(res, {error: missing ? 'The requested file was not found.' : 'The app could not complete this request.'}, missing ? 404 : 500);
+    }
+  });
+  server.cleanup = cleanup;
+  server.ipStarts = starts;
+  server.jobs = jobs;
+  server.killActive = () => stopJob(active);
+  return server;
+}
+
+// Only listen and schedule cleanup when run directly (node server.mjs), not when imported by tests.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await mkdir(audioDir, {recursive: true});
-  setInterval(() => { void cleanup(); }, CLEANUP_EVERY_MS).unref();
-  void cleanup();
   const server = createServer();
+  setInterval(() => { void server.cleanup(); }, CLEANUP_EVERY_MS).unref();
+  void server.cleanup();
   server.listen(port, host, () => console.log(`Storyvoice is ready at http://${host}:${port}`));
   server.on('error', e => {
     console.error(e.code === 'EADDRINUSE' ? `Storyvoice is already running, or port ${port} is in use.` : e.message);
@@ -410,8 +511,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
-      for (const child of active?.children ?? []) child.kill();
-      server.close(() => process.exit());
+      server.killActive();
+      server.close();
     });
   }
 }

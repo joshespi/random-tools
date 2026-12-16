@@ -75,21 +75,22 @@ def main():
     if not sentences:
         fail("no speakable text in input")
 
-    import onnxruntime as ort
-    from kokoro_onnx import Kokoro
-
     raw = args.output == "-"
     if raw:
         # Keep stdout for PCM only: any stray print from a library goes to stderr.
         pcm_out = sys.stdout.buffer
         sys.stdout = sys.stderr
 
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+
     # onnxruntime sizes its thread pool from the host's core count, not the
     # container's CPU quota. On a 2-CPU quota that oversubscribes and runs
-    # about 6x slower, so match the quota via OMP_NUM_THREADS (docker-compose
-    # sets it from SV_CPUS).
+    # about 6x slower, so match the quota: docker-compose passes its cpus limit
+    # as SV_CPUS (may be fractional, rounded down here); else OMP_NUM_THREADS.
     options = ort.SessionOptions()
-    options.intra_op_num_threads = max(1, int(float(os.environ.get("OMP_NUM_THREADS") or 2)))
+    cpus = os.environ.get("SV_CPUS") or os.environ.get("OMP_NUM_THREADS") or 2
+    options.intra_op_num_threads = max(1, int(float(cpus)))
     options.inter_op_num_threads = 1
     session = ort.InferenceSession(args.model, options, providers=["CPUExecutionProvider"])
     kokoro = Kokoro.from_session(session, args.voices)

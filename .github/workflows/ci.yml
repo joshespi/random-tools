@@ -3,7 +3,7 @@ name: CI
 # Checks run on every PR and push. A deploy happens only when the checks pass
 # AND one of these is true:
 #   - a v* tag was pushed (and that tag's commit is on main), or
-#   - a push to main came from a merged PR that carried the "deploy" label.
+#   - a push to main included a merged PR that carried the "deploy" label.
 #
 # Checks run on GitHub's runners, so PR code (including from forks) never
 # touches the homelab. Only the deploy job runs on the self-hosted runner, and
@@ -40,29 +40,29 @@ jobs:
       - name: Lint PHP
         run: find src -name '*.php' -print0 | xargs -0 -n1 php -l
 
-      # Node here only builds the Tailwind CSS and syntax-checks the sidecar.
+      # Node here builds the Tailwind CSS, syntax-checks and tests the sidecar.
+      # 22 matches the storyvoice image (node:22-bookworm-slim).
       - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '22'
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # The built CSS (src/assets/app.css) is committed, so a stale build must
-      # fail CI instead of shipping old styles.
+      # The web image builds the CSS itself (src/assets/app.css is not
+      # committed); this just fails fast if the Tailwind build breaks.
       - name: Build assets
         run: |
           npm ci --no-audit --no-fund
           npm run build
 
-      - name: Built CSS is up to date
-        run: |
-          if ! git diff --exit-code src/assets/app.css; then
-            echo "::error::src/assets/app.css is stale. Run 'npm run build' and commit the result."
-            exit 1
-          fi
-
       - name: Check deploy script syntax
         run: bash -n scripts/deploy.sh
+
+      - name: Test deploy script
+        run: bash scripts/test-deploy.sh
+
+      - name: Test pull deploy script
+        run: bash scripts/test-deploy-pull.sh
 
       - name: Check Storyvoice server syntax
         run: node --check storyvoice/server.mjs
@@ -70,13 +70,73 @@ jobs:
       - name: Check Kokoro script syntax
         run: python3 -m py_compile storyvoice/kokoro_tts.py
 
+      - name: Test picker logic
+        run: npm test
+
+      - name: Test Storyvoice server
+        run: cd storyvoice && node --test
+
+      # Sentence splitting only; the audio tests skip without numpy and
+      # soundfile and run in the docker-build job instead.
+      - name: Test Kokoro script
+        run: cd storyvoice && python3 -m unittest discover -s test
+
   docker-build:
     name: Docker image builds
     runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: random-tools
     steps:
       - uses: actions/checkout@v7
-      # Builds every service in docker-compose.yml (web and the storyvoice sidecar).
-      - run: docker compose build
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Builds every service in docker-compose.yml (web and the storyvoice
+      # sidecar) with a per-target GHA layer cache, so the apt-get, piper-tts
+      # and voice-model layers are reused when storyvoice/ did not change.
+      # Tag the loaded images with the names Compose uses for its build-only services.
+      - uses: docker/bake-action@v6
+        with:
+          files: docker-compose.yml
+          targets: web,storyvoice
+          load: true
+          set: |
+            web.tags=${{ env.COMPOSE_PROJECT_NAME }}-web:latest
+            storyvoice.tags=${{ env.COMPOSE_PROJECT_NAME }}-storyvoice:latest
+            web.cache-from=type=gha,scope=web
+            web.cache-to=type=gha,scope=web,mode=max
+            storyvoice.cache-from=type=gha,scope=storyvoice
+            storyvoice.cache-to=type=gha,scope=storyvoice,mode=max
+
+      # Runs the Kokoro suite with the image's own venv, so the WAV and PCM
+      # output tests run against the real numpy and soundfile.
+      - name: Test Kokoro script in the image
+        run: >-
+          docker run --rm
+          -v "$PWD/storyvoice/test:/app/test:ro"
+          --entrypoint /opt/tts/bin/python
+          ${{ env.COMPOSE_PROJECT_NAME }}-storyvoice:latest
+          -m unittest discover -s /app/test
+
+      # Starts the stack for real: storyvoice must go healthy, and the web
+      # container must serve the home page and proxy to the sidecar. Apache
+      # does not preserve the Host header, so storyvoice sees its own
+      # service name and no Host override is needed.
+      - name: Start the stack
+        run: docker compose up -d --no-build --wait --wait-timeout 180
+
+      - name: Smoke test
+        run: |
+          curl -fsS http://localhost:8083/ > /dev/null
+          curl -fsS http://localhost:8083/storyvoice/api/status
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
 
   gate:
     name: Should this deploy?
@@ -92,6 +152,7 @@ jobs:
       - id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -103,14 +164,26 @@ jobs:
             exit 0
           fi
 
-          labeled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-            --jq '[.[].labels[].name] | index("deploy") != null')
-          if [[ "$labeled" == true ]]; then
-            echo "Merged PR had the deploy label; deploying $GITHUB_SHA"
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          # Check every commit in this push, not just the tip: the concurrency
+          # group keeps one pending run, so a later push can supersede a
+          # labelled merge's run. before is all zeros on a new branch and may
+          # be missing from the clone after a force push.
+          if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            commits="$GITHUB_SHA"
           else
-            echo "No v* tag and no deploy label; skipping deploy."
+            commits=$(git rev-list "$BEFORE..$GITHUB_SHA")
           fi
+
+          for sha in $commits; do
+            labeled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/pulls" \
+              --jq '[.[] | select(.merged_at != null) | .labels[].name] | index("deploy") != null')
+            if [[ "$labeled" == true ]]; then
+              echo "Merged PR for $sha had the deploy label; deploying $GITHUB_SHA"
+              echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No v* tag and no deploy label; skipping deploy."
 
   deploy:
     name: Deploy to core-services

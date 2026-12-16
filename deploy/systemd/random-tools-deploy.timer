@@ -1,0 +1,15 @@
+# Polls for new v* tags every 2 minutes (git fetch, no webhook). Install next
+# to random-tools-deploy.service, then: systemctl enable --now
+# random-tools-deploy.timer. See docs/deploy-runner.md, "Server-pull deploys".
+[Unit]
+Description=Poll for random-tools v* tags every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2
+# Spread the fetches so sibling repos' timers don't all hit GitHub at once.
+RandomizedDelaySec=30s
+# Catch up once after the server was off over a tick.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

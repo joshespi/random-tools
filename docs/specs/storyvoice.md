@@ -55,7 +55,7 @@ The server lists a voice only if its model files exist in the image. Order is fi
 
 - "Generate narration" sends the whole text.
 - "Try the opening first" sends only the opening of the text. If the text is longer than 500 characters, the page takes the first 500, cuts at the last `. `, `! ` or `? ` if that is past character 150, otherwise at the last space.
-- The server cannot tell the two apart. A preview is a normal request: it counts against the rate limits (unless cancelled) and takes the one job slot.
+- The server cannot tell the two apart. A preview is a normal request: it counts against the rate limits (unless cancelled early, see `SV_CANCEL_REFUND_SECONDS`) and takes the one job slot.
 - The result panel labels the audio "Opening sample" or "Full passage", with the voice name and "Deleted after N hours". The download file is named from the title (letters, digits, spaces and hyphens only; `story` if nothing is left), with `-sample` for previews, plus `.mp3`.
 
 ### Progress, cancel and retry
@@ -105,7 +105,7 @@ Speed: Kokoro gets `--speed <speed>`; Piper gets `--length_scale <1/speed>` (a l
 
 ## Inputs and outputs
 
-All endpoints are under the public prefix `/storyvoice` (set by `SV_PUBLIC_PREFIX`). Errors are JSON `{"error": "<message>"}`. Every JSON response sends `Cache-Control: no-store`.
+Apache serves the endpoints under `/storyvoice`. Errors are JSON `{"error": "<message>"}`. Every JSON response sends `Cache-Control: no-store`.
 
 ### Endpoints
 
@@ -135,7 +135,7 @@ All endpoints are under the public prefix `/storyvoice` (set by `SV_PUBLIC_PREFI
 Request (JSON):
 
 ```json
-{"text": "...", "voice": "af_heart", "speed": 1, "pause": 0.3, "title": "Chapter 1"}
+{"text": "...", "voice": "af_heart", "speed": 1, "pause": 0.3}
 ```
 
 | Field | Rule |
@@ -144,7 +144,6 @@ Request (JSON):
 | `voice` | Must be the id of an installed voice |
 | `speed` | Finite number, 0.65 to 1.5 |
 | `pause` | Finite number, 0 to 2 (seconds) |
-| `title` | String (may be empty), at most 150 characters. Empty becomes "Untitled chapter" |
 
 Response `202`: `{"id": "<uuid>"}`.
 
@@ -153,31 +152,31 @@ The checks run in this order: Host, Origin, content type, body size, JSON parse,
 ### `GET /api/jobs/:id`
 
 ```json
-{"id": "<uuid>", "state": "running", "phase": "Speaking your story", "title": "Chapter 1"}
+{"id": "<uuid>", "state": "running", "phase": "Speaking your story"}
 ```
 
-(`error` and `url` are omitted from the JSON while unset.)
+(`error` and `audio` are omitted from the JSON while unset.)
 
 | `state` | Meaning | Also set |
 | --- | --- | --- |
 | `running` | Generating | `phase` |
-| `ready` | MP3 is available | `url`: `/storyvoice/audio/<id>.mp3` |
+| `ready` | MP3 is available | `audio`: `<id>.mp3`, relative to `/storyvoice/audio/` |
 | `error` | Failed | `error`: message |
 | `cancelled` | Stopped by `POST /api/cancel` | `error`: "Generation cancelled." (the page shows no message for it) |
 
 - `phase` is human-readable text for display. Clients must not branch on it. Today it is "Starting", then "Speaking your story".
 - There is no `status` field.
-- Jobs live in memory only. A server restart forgets them (404). At most 100 jobs are remembered; the oldest is dropped first.
+- Jobs live in memory only. A server restart forgets them (404). The cap is the greater of 100 and `SV_GLOBAL_PER_HOUR * SV_AUDIO_TTL_HOURS`. The oldest finished job is dropped first.
 - A `ready` job is forgotten when the cleanup sweep deletes its MP3. An `error` or `cancelled` job is forgotten by the sweep once `SV_AUDIO_TTL_HOURS` have passed since it finished.
 
 ### `POST /api/cancel`
 
-Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start is then given back to the rate limits.
+Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an unknown or finished job; this is intended, so the page never has to handle a cancel race. It only stops the job if that job is the one currently running. The state becomes `cancelled` shortly after, once the child processes exit, and the job's start may then be given back to the rate limits (early cancels only, see Limits and timing).
 
-### `GET /audio/<id>.mp3`
+### `GET /audio/<id>.mp3` and `HEAD /audio/<id>.mp3`
 
 - Only names matching `<36 hex-and-dash characters>.mp3` are served; anything else is the generic 404.
-- Headers: `Content-Type: audio/mpeg`, `Content-Length`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
+- Audio uses private caching up to its remaining retention time. The server accepts single byte ranges for seeking and returns 416 for unsatisfiable ranges.
 - A missing or expired file gives 404 "The requested file was not found."
 
 ### Errors
@@ -198,39 +197,39 @@ Request: `{"id": "<job id>"}`. Always answers `200 {"ok": true}`, even for an un
 | 429 | Storyvoice is very busy right now. Try again in about M minute(s). | Global limit |
 | 500 | The app could not complete this request. | Unexpected failure |
 
-A job that fails after it started reports `state: "error"` with a message such as "Audio engine failed (1)." or "MP3 encoder failed (1)." (the program's exit code; its error output is discarded because it can echo story text), or "Narration took too long and was stopped. Try a shorter passage."
+A job that fails after it started reports `state: "error"` with "Could not create the audio. Please try again." or a timeout message asking for a shorter passage.
 
 ### MP3 format
 
-- Mono, MP3 via `libmp3lame` at quality `-q:a 2` (variable bit rate, roughly 170-210 kbit/s).
+- Mono MP3 via `libmp3lame` at 48 kbit/s.
 - Sample rate follows the voice: 24000 Hz for Kokoro, the voice's own rate for Piper.
-- One MP3 per job, written to the audio directory as `<job id>.mp3`. A failed or cancelled job leaves no MP3.
+- One MP3 per job. The encoder writes `<job id>.mp3.part` in the audio directory. The server renames it to `<job id>.mp3` after both programs succeed. Only the finished MP3 can be downloaded. A failed or cancelled job leaves no MP3.
 
 ### Generation pipeline
 
 - The engine reads the text on stdin and writes raw PCM to stdout. PCM (pulse-code modulation) is uncompressed audio: here, signed 16-bit little-endian samples, one channel, with no file header.
-- Piper runs as `python -m piper --output_raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
+- Piper runs as `python -m piper --output-raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
 - The PCM is piped straight into `ffmpeg` (`-f s16le -ar <rate> -ac 1`), which writes the MP3. There is no temporary WAV file. The one phase is "Speaking your story".
-- If either program fails, the other is stopped. The first to fail on its own is reported as the cause.
+- If either program fails, the other is stopped. Process names and exit codes are logged for diagnosis.
 - `kokoro_tts.py` can still write a WAV file with `--output <path>`; the server does not use it.
 
 ## Constraints
 
 ### Environment variables
 
-Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` through; the others are set in the Dockerfile or are for tests.
+Defaults shown. The compose file passes the `SV_*` limits and `SV_CPUS` through; the others are set in the Dockerfile or are for tests.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SV_MAX_CHARS` | 20000 | Max characters of text per request, counted in Unicode code points (an emoji is one). Also sets the raw body cap: `max(450000, SV_MAX_CHARS * 12 + 10000)` characters (JSON `\uXXXX` escapes can grow a character up to 12 times, since an emoji takes two) |
 | `SV_PER_IP_PER_HOUR` | 5 | Starts per IP per rolling hour (previews count) |
 | `SV_GLOBAL_PER_HOUR` | 30 | Starts per rolling hour, all visitors |
+| `SV_CANCEL_REFUND_SECONDS` | 30 | Refund window for cancels, see Limits and timing. `0` refunds nothing; a very large value refunds every cancel |
 | `SV_AUDIO_TTL_HOURS` | 24 | Hours before an MP3 is deleted, and before a failed or cancelled job is forgotten |
-| `SV_CPUS` | 2 | Compose only. CPU cap for the sidecar container; also becomes `OMP_NUM_THREADS` |
-| `SV_MEM_LIMIT` | 3g | Compose only. Memory cap for the sidecar container |
-| `OMP_NUM_THREADS` | 2 | Kokoro's thread count (set from `SV_CPUS` by compose; Dockerfile default 2) |
+| `SV_CPUS` | 2 | CPU cap for the sidecar container (compose `cpus:`); may be fractional. Compose also passes it in, and Kokoro uses it rounded down (at least 1) as its thread count |
+| `SV_MEM_LIMIT` | 1536m | Compose only. Memory cap for the sidecar container |
+| `OMP_NUM_THREADS` | 2 | Dockerfile default. Kokoro's thread count only when `SV_CPUS` is not set |
 | `SV_ALLOWED_HOSTS` | `storyvoice:43188,127.0.0.1:43188,localhost:43188` | Comma-separated Host header allowlist |
-| `SV_PUBLIC_PREFIX` | `/storyvoice` | Path prefix put in job URLs |
 | `SV_AUDIO_DIR` | `<app dir>/audio` | Where MP3s are written (mainly tests; compose mounts a volume at `/app/audio`) |
 | `SV_VOICES_DIR` | `<app dir>/voices` | Where voice models are read (mainly tests) |
 | `FFMPEG_BIN` | `ffmpeg` | Encoder program (mainly tests) |
@@ -238,7 +237,7 @@ Defaults shown. The compose file passes the `SV_*` limits and `OMP_NUM_THREADS` 
 | `HOST` | `127.0.0.1` (Dockerfile: `0.0.0.0`) | Address the server listens on |
 | `PORT` | 43187 (Dockerfile: 43188) | Port the server listens on |
 
-A numeric variable that is missing, not a number, or not above 0 falls back to its default.
+A numeric variable that is missing, not a number, or not above 0 falls back to its default (`SV_CANCEL_REFUND_SECONDS` also accepts 0).
 
 ### Limits and timing
 
@@ -246,7 +245,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 | --- | --- |
 | Jobs at once | 1 (409 for any other start request, including from the same user) |
 | Per-IP and global rate limits | Rolling one-hour windows, kept in memory, reset when the server restarts |
-| Job timeout | 20 minutes; both programs are killed |
+| Job timeout | 20 minutes. Both programs receive SIGTERM, then SIGKILL if still running after 5 seconds |
 | MP3 retention | `SV_AUDIO_TTL_HOURS`, measured from the file's last write; a sweep runs at start and every 15 minutes, so a file can live up to 15 minutes longer |
 | Failed job retention | `error` and `cancelled` jobs: `SV_AUDIO_TTL_HOURS` after the job finished, by the same sweep |
 | Proxy timeout | Apache `ProxyTimeout 30` seconds per request (polling and the start request are short, so this is not the job timeout) |
@@ -254,7 +253,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 | Speed / pause | 0.65 to 1.5 / 0 to 2 s |
 
 - The client IP is the last entry of `X-Forwarded-For` (the one Apache added), else the socket address. Behind another proxy or CDN, every visitor can look like one IP unless Apache uses `RemoteIPHeader` (see README).
-- A cancelled job does not count against the rate limits: when it reaches `cancelled`, its one start is removed from both the per-IP and global windows. Failed and finished jobs still count.
+- An early cancel does not count against the rate limits: if `POST /api/cancel` was received less than `SV_CANCEL_REFUND_SECONDS` after the job's start, then when the job reaches `cancelled` its one start is removed from both the per-IP and global windows. The time of the cancel request decides, not when the child processes exit. A later cancel, and failed and finished jobs, still count.
 
 ### Security guards
 
@@ -266,13 +265,13 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 
 ### Memory and CPU budget
 
-- The container is capped at `SV_CPUS` CPUs (default 2) and `SV_MEM_LIMIT` (default 3g), so a long narration cannot starve the web container.
+- The container is capped at `SV_CPUS` CPUs (default 2) and `SV_MEM_LIMIT` (default 1536m), so a long narration cannot starve the web container.
 - Kokoro's thread count must match the CPU cap. Without that, the engine sizes itself from the host's cores and runs several times slower under the cap.
-- Audio is streamed, so memory does not grow with narration length. A 20,000-character Kokoro narration peaked around 820 MB before streaming was added; it has not yet been re-measured.
+- The engine streams audio to the encoder as it produces it. On 2026-12-11 at `SV_CPUS=2`, 20,000-character runs peaked at 854 MB for Kokoro Michael, about 840 MB for Kokoro Heart and George, and 504 MB for Piper Alan. The measured Kokoro runs took about 7–8 minutes.
 
 ### Privacy
 
-- The text, title, voice and settings are sent to the server only when the user starts a narration. Drafts stay in the browser.
+- The browser sends the text, voice and settings when the user starts a narration. The title and drafts stay in the browser.
 - Read aloud never sends the text anywhere. Only device voices are offered, because cloud browser voices would send it to Google or Microsoft.
 - The server keeps the text in memory only while the job runs. It does not store text on disk and the code does not log it. The engine's and encoder's error output is discarded, not logged or shown, because it can echo the text.
 - MP3s are deleted after `SV_AUDIO_TTL_HOURS`. Job records and rate-limit counters are in memory only; failed and cancelled job records are also dropped after `SV_AUDIO_TTL_HOURS`.
@@ -290,6 +289,6 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 ## Open questions (owner)
 
 - Which voice should be the default? Today it is the first installed one (Kokoro "Heart"), which is slower than Piper.
-- What is the longest narration that must finish inside the 20-minute timeout on the production CPU cap? (A measurement of Kokoro memory and wall time on the production host is still pending.)
+- What is the longest narration that must finish inside the 20-minute timeout on the production CPU cap?
 - Are the privacy promises (no logging of text, TTL deletion) commitments or best effort?
 - Should more languages or voices be in scope?

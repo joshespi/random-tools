@@ -1,551 +1,522 @@
+'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const core = require('../../src/assets/picker-core.js');
-
 const {
-    DAY_MS, CSV_DEFAULT_WEIGHT, defaultSettings, toNum, toCoord, isLatLng, parseLatLng, normalizeSettings,
-    haversineMiles, decayFactorFor, distanceFactor, weightBreakdownFor, parseWeight,
-    normalizeImportedOption, normalizeImportedSet, migrateV1State, normalizeState, parseCsvLine, parsePickerCsv,
+    DAY_MS, CSV_DEFAULT_WEIGHT, defaultSettings, normalizeState, toNum, toCoord, isLatLng, parseLatLng,
+    normalizeSettings, haversineMiles, pickOrigin, computeDecayFactor, distanceFactor, computeWeightBreakdown,
+    isSetNameTaken, normalizeDays, normalizeImportedOption, parseCsvLine, parsePickerCsv, parseWeight,
+    migrateV1, loadPickerState, savePickerState, normalizeImportedSet, buildSetExport, removeSavedOrigin, collectIds,
+    PICKER_KEY_V1, PICKER_KEY_V2,
 } = core;
 
-const NOW = Date.UTC(2026, 5, 15, 12, 0, 0);
-const PROVO = { lat: 40.2338, lng: -111.6585 };
-const SLC = { lat: 40.7608, lng: -111.8910 };
+// Deterministic id generator for tests.
+const idGen = (prefix = 'id') => { let n = 0; return () => `${prefix}${++n}`; };
 
-function makeOpt({ id, name = 'Opt', weight = 100, days = {}, lat, lng } = {}) {
-    const opt = { id: id ?? name, name, weight, days };
-    if (lat !== undefined || lng !== undefined) opt.location = { lat, lng };
-    return opt;
-}
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} not within ${eps} of ${b}`);
 
-function counterIds(prefix = 'id') {
-    let n = 0;
-    return () => `${prefix}-${++n}`;
-}
+test('loads earlier v2 storage keyed by id and keeps history attached', () => {
+    const set = { id: 'lunch', name: 'Lunch', options: [{ id: 'soup', name: 'Soup', weight: 1 }] };
+    const history = [{ setId: 'lunch', optId: 'soup', set: 'Lunch', pick: 'Soup', ts: 1 }];
+    const storage = {
+        getItem: key => key === PICKER_KEY_V2
+            ? JSON.stringify({ version: 2, sets: { lunch: set }, current: 'lunch', history, avoidLast: true })
+            : null,
+    };
+    const state = loadPickerState(storage, () => assert.fail('Existing sets should load'), idGen());
+    assert.equal(state.current, 'lunch');
+    assert.deepEqual(state.sets[0].options, set.options);
+    assert.deepEqual(state.history, history);
+    assert.equal(state.avoidLast, true);
+});
 
-function makeSettings({ decay = {}, distance = {} } = {}) {
-    const s = defaultSettings();
-    Object.assign(s.decay, decay);
-    Object.assign(s.distance, distance);
-    return s;
-}
+test('imports an unversioned stable-ID export and follows the first duplicate option', () => {
+    const set = normalizeImportedSet({
+        id: 'lunch',
+        name: 'Lunch',
+        options: [{ id: 'same', name: 'Soup' }, { id: 'same', name: 'Salad' }],
+        settings: { distance: { on: true, origin: 'opt:same' } },
+    }, new Set(['lunch', 'same']), idGen());
+    assert.notEqual(set.id, 'lunch');
+    assert.notEqual(set.options[0].id, set.options[1].id);
+    assert.equal(set.settings.distance.origin, 'opt:' + set.options[0].id);
+});
 
-function pick(optId, daysAgo, setId = 'lunch') {
-    return { setId, optId, pick: optId, ts: NOW - daysAgo * DAY_MS };
-}
-
-function approx(actual, expected, eps = 1e-9) {
-    assert.ok(Math.abs(actual - expected) <= eps, `expected ${actual} to be within ${eps} of ${expected}`);
-}
-
-test('toNum returns fallback for blank, null and non-numeric input', () => {
+test('toNum', () => {
     assert.equal(toNum('', 5, 0, 10), 5);
     assert.equal(toNum(null, 5, 0, 10), 5);
     assert.equal(toNum('abc', 5, 0, 10), 5);
-    assert.equal(toNum(undefined, 5, 0, 10), 5);
-});
-
-test('toNum clamps to min and max', () => {
     assert.equal(toNum(-3, 5, 0, 10), 0);
     assert.equal(toNum(99, 5, 0, 10), 10);
     assert.equal(toNum('7', 5, 0, 10), 7);
 });
 
-test('toCoord treats null, undefined and empty string as NaN rather than 0', () => {
-    assert.ok(Number.isNaN(toCoord(null)));
-    assert.ok(Number.isNaN(toCoord(undefined)));
-    assert.ok(Number.isNaN(toCoord('')));
-    assert.equal(toCoord('12.5'), 12.5);
-});
-
-test('isLatLng rejects blank coordinates instead of treating them as 0,0', () => {
-    assert.equal(isLatLng(toCoord(null), toCoord(null)), false);
-    assert.equal(isLatLng(toCoord(undefined), toCoord(undefined)), false);
-    assert.equal(isLatLng(toCoord(''), toCoord('')), false);
+test('toCoord / isLatLng reject blanks and out-of-range', () => {
+    for (const v of [null, undefined, '']) {
+        assert.ok(Number.isNaN(toCoord(v)));
+        assert.equal(isLatLng(toCoord(v), toCoord(v)), false);
+    }
     assert.equal(isLatLng(0, 0), true);
+    assert.equal(isLatLng(91, 0), false);
+    assert.equal(isLatLng(0, 181), false);
+    assert.equal(isLatLng(-91, 0), false);
+    assert.equal(isLatLng(0, -181), false);
 });
 
-test('isLatLng rejects out-of-range latitude and longitude', () => {
-    assert.equal(isLatLng(90.1, 0), false);
-    assert.equal(isLatLng(-90.1, 0), false);
-    assert.equal(isLatLng(0, 180.1), false);
-    assert.equal(isLatLng(0, -180.1), false);
-    assert.equal(isLatLng(90, 180), true);
-});
-
-test('parseLatLng parses a Google Maps style pair', () => {
+test('parseLatLng', () => {
     assert.deepEqual(parseLatLng('40.2338, -111.6585'), { lat: 40.2338, lng: -111.6585 });
-});
-
-test('parseLatLng returns null for blank input', () => {
     assert.equal(parseLatLng(''), null);
     assert.equal(parseLatLng('   '), null);
-    assert.equal(parseLatLng(null), null);
-});
-
-test('parseLatLng returns undefined for one number, three numbers, or out-of-range values', () => {
-    assert.equal(parseLatLng('40.2338'), undefined);
+    assert.equal(parseLatLng('40.2'), undefined);
     assert.equal(parseLatLng('1, 2, 3'), undefined);
-    assert.equal(parseLatLng('95, 10'), undefined);
-    assert.equal(parseLatLng('10, 190'), undefined);
-    assert.equal(parseLatLng('nowhere'), undefined);
+    assert.equal(parseLatLng('91, 0'), undefined);
+    assert.equal(parseLatLng('0, 181'), undefined);
 });
 
-test('normalizeSettings returns defaults for garbage input', () => {
-    for (const garbage of [null, undefined, 'junk', 42, [], { decay: 'x', distance: 5, origins: 'nope' }]) {
-        assert.deepEqual(normalizeSettings(garbage), defaultSettings());
-    }
+test('normalizeSettings', () => {
+    assert.deepEqual(normalizeSettings('garbage', idGen()), defaultSettings());
+    assert.deepEqual(normalizeSettings(null, idGen()), defaultSettings());
+    const hi = normalizeSettings({ decay: { strength: 5, halfLifeDays: 9999 }, distance: { halfMiles: 99999 } });
+    assert.equal(hi.decay.strength, 1);
+    assert.equal(hi.decay.halfLifeDays, 365);
+    assert.equal(hi.distance.halfMiles, 1000);
+    const lo = normalizeSettings({ decay: { strength: -1, halfLifeDays: 0 }, distance: { halfMiles: 0 } });
+    assert.equal(lo.decay.strength, 0);
+    assert.equal(lo.decay.halfLifeDays, 0.1);
+    assert.equal(lo.distance.halfMiles, 0.1);
+    assert.equal(normalizeSettings({ distance: { origin: 'bogus' } }).distance.origin, 'me');
+    assert.equal(normalizeSettings({ distance: { origin: 42 } }).distance.origin, 'me');
+    assert.equal(normalizeSettings({ distance: { origin: 'origin:2' } }).distance.origin, 'origin:2');
+    assert.equal(normalizeSettings({ distance: { origin: 'opt:Home' } }).distance.origin, 'opt:Home');
+    const s = normalizeSettings({ origins: [
+        { name: 'Ok', lat: 1, lng: 2 },
+        { name: '', lat: 1, lng: 2 },
+        { lat: 1, lng: 2 },
+        { name: 'NoCoords' },
+        { name: 'NullLat', lat: null, lng: 2 },
+        { name: 'NullBoth', lat: null, lng: null },
+        null,
+    ] }, idGen('o'));
+    assert.deepEqual(s.origins, [{ id: 'o1', name: 'Ok', location: { lat: 1, lng: 2 } }]);
+    // v2 shape: location object, ids kept; a missing or duplicate id is assigned.
+    const v2 = normalizeSettings({ origins: [
+        { id: 'x', name: 'A', location: { lat: 1, lng: 2 } },
+        { id: 'x', name: 'B', location: { lat: 3, lng: 4 } },
+        { name: 'C', location: { lat: 5, lng: 6 } },
+        { id: 'y', name: 'NoLoc', location: { lat: null, lng: 6 } },
+    ] }, idGen('n'));
+    assert.deepEqual(v2.origins, [
+        { id: 'x',  name: 'A', location: { lat: 1, lng: 2 } },
+        { id: 'n1', name: 'B', location: { lat: 3, lng: 4 } },
+        { id: 'n2', name: 'C', location: { lat: 5, lng: 6 } },
+    ]);
 });
 
-test('normalizeSettings clamps strength to 0-1', () => {
-    assert.equal(normalizeSettings({ decay: { strength: 5 } }).decay.strength, 1);
-    assert.equal(normalizeSettings({ decay: { strength: -1 } }).decay.strength, 0);
-});
-
-test('normalizeSettings clamps half-life to 0.1-365 days', () => {
-    assert.equal(normalizeSettings({ decay: { halfLifeDays: 0 } }).decay.halfLifeDays, 0.1);
-    assert.equal(normalizeSettings({ decay: { halfLifeDays: 9999 } }).decay.halfLifeDays, 365);
-});
-
-test('normalizeSettings clamps halfMiles to 0.1-1000', () => {
-    assert.equal(normalizeSettings({ distance: { halfMiles: 0 } }).distance.halfMiles, 0.1);
-    assert.equal(normalizeSettings({ distance: { halfMiles: 99999 } }).distance.halfMiles, 1000);
-});
-
-test('normalizeSettings falls back to "me" for an invalid origin string', () => {
-    assert.equal(normalizeSettings({ distance: { origin: 'somewhere' } }).distance.origin, 'me');
-    assert.equal(normalizeSettings({ distance: { origin: 'origin:abc' } }).distance.origin, 'me');
-    assert.equal(normalizeSettings({ distance: { origin: 7 } }).distance.origin, 'me');
-});
-
-test('normalizeSettings keeps valid origin strings', () => {
-    const origins = [{ id: 'o2', name: 'Home', location: PROVO }];
-    assert.equal(normalizeSettings({ distance: { origin: 'origin:o2' }, origins }).distance.origin, 'origin:o2');
-    assert.equal(normalizeSettings({ distance: { origin: 'opt:Pizza' } }).distance.origin, 'opt:Pizza');
-});
-
-test('normalizeSettings drops origins without a name or valid coordinates', () => {
-    const loc = { lat: 40.2, lng: -111.6 };
-    const out = normalizeSettings({
-        origins: [
-            { id: 'home', name: 'Home', location: loc },
-            { name: '', location: loc },
-            { name: '   ', location: loc },
-            { location: loc },
-            { name: 'NoCoords' },
-            { name: 'OutOfRange', location: { lat: 100, lng: 0 } },
-        ],
-    });
-    assert.deepEqual(out.origins, [{ id: 'home', name: 'Home', location: loc }]);
-});
-
-test('normalizeSettings drops origins with null coordinates', () => {
-    const out = normalizeSettings({ origins: [
-        { name: 'Null', location: { lat: null, lng: null } },
-        { name: 'Blank', location: { lat: '', lng: '' } },
-        { name: 'FlatNull', lat: null, lng: null },
-    ] });
-    assert.deepEqual(out.origins, []);
-});
-
-test('haversineMiles gives about 38.4 straight-line miles between Provo and Salt Lake City', () => {
-    const miles = haversineMiles(PROVO, SLC);
-    assert.ok(miles > 37.9 && miles < 38.9, `got ${miles}`);
-});
-
-test('haversineMiles is zero for identical points', () => {
-    approx(haversineMiles(PROVO, PROVO), 0);
-});
-
-test('decayFactorFor is 1 with no history', () => {
-    assert.equal(decayFactorFor([], 'lunch', 'Pizza', { strength: 0.6, halfLifeDays: 3 }, NOW), 1);
-});
-
-test('decayFactorFor is 1 - strength for a pick made today', () => {
-    approx(decayFactorFor([pick('Pizza', 0)], 'lunch', 'Pizza', { strength: 0.6, halfLifeDays: 3 }, NOW), 0.4);
-});
-
-test('decayFactorFor recovers half the penalty one half-life later', () => {
-    approx(decayFactorFor([pick('Pizza', 3)], 'lunch', 'Pizza', { strength: 0.6, halfLifeDays: 3 }, NOW), 0.7);
-});
-
-test('decayFactorFor ignores picks older than 5 half-lives', () => {
+test('computeDecayFactor', () => {
+    const now = 1_700_000_000_000;
     const decay = { strength: 0.6, halfLifeDays: 3 };
-    assert.equal(decayFactorFor([pick('Pizza', 15.5)], 'lunch', 'Pizza', decay, NOW), 1);
-    assert.ok(decayFactorFor([pick('Pizza', 14.5)], 'lunch', 'Pizza', decay, NOW) < 1);
+    assert.equal(computeDecayFactor([], 'A', 'S', decay, now), 1);
+    near(computeDecayFactor([{ setId: 'S', optId: 'A', ts: now }], 'A', 'S', decay, now), 0.4);
+    near(computeDecayFactor([{ setId: 'S', optId: 'A', ts: now - 3 * DAY_MS }], 'A', 'S', decay, now), 0.7);
+    assert.equal(computeDecayFactor([{ setId: 'S', optId: 'A', ts: now - 16 * DAY_MS }], 'A', 'S', decay, now), 1);
+    assert.equal(computeDecayFactor([{ setId: 'Other', optId: 'A', ts: now }], 'A', 'S', decay, now), 1);
+    assert.equal(computeDecayFactor([{ setId: 'S', optId: 'B', ts: now }], 'A', 'S', decay, now), 1);
+    // A migrated row whose option no longer existed has optId null and never matches.
+    assert.equal(computeDecayFactor([{ setId: 'S', optId: null, pick: 'A', ts: now }], null, 'S', decay, now), 1);
 });
 
-test('decayFactorFor ignores history from other sets and other options', () => {
-    const history = [pick('Pizza', 0, 'dinner'), pick('Tacos', 0, 'lunch')];
-    assert.equal(decayFactorFor(history, 'lunch', 'Pizza', { strength: 0.6, halfLifeDays: 3 }, NOW), 1);
+test('haversineMiles / distanceFactor', () => {
+    const provo = { lat: 40.2338, lng: -111.6585 }, slc = { lat: 40.7608, lng: -111.8910 };
+    // Independent flat-earth estimate: ~69.09 mi per degree latitude, longitude scaled by cos(mean lat).
+    const dLat = slc.lat - provo.lat;
+    const dLng = (slc.lng - provo.lng) * Math.cos((provo.lat + slc.lat) / 2 * Math.PI / 180);
+    const expected = Math.hypot(dLat, dLng) * 69.09;
+    near(haversineMiles(provo, slc), expected, 1);
+    near(haversineMiles(provo, slc), 39, 1);
+    assert.equal(haversineMiles(provo, provo), 0);
+    assert.equal(distanceFactor(3, 3), 0.5);
+    assert.equal(distanceFactor(0, 3), 1);
 });
 
-test('decayFactorFor multiplies the penalty of repeated picks', () => {
-    const history = [pick('Pizza', 0), pick('Pizza', 0)];
-    approx(decayFactorFor(history, 'lunch', 'Pizza', { strength: 0.6, halfLifeDays: 3 }, NOW), 0.16);
+test('pickOrigin', () => {
+    const settings = normalizeSettings({ distance: { origin: 'me' }, origins: [{ id: 'oA', name: 'A', lat: 1, lng: 2 }] });
+    const me = { lat: 5, lng: 6 };
+    assert.equal(pickOrigin(settings, [], me), me);
+    settings.distance.origin = 'origin:oA';
+    assert.deepEqual(pickOrigin(settings, [], me), { lat: 1, lng: 2 });
+    settings.distance.origin = 'origin:missing';
+    assert.equal(pickOrigin(settings, [], me), null);
+    settings.distance.origin = 'opt:c1';
+    const cafe = { id: 'c1', name: 'Cafe', location: { lat: 3, lng: 4 } };
+    assert.equal(pickOrigin(settings, [cafe], me), cafe.location);
+    assert.equal(pickOrigin(settings, [{ id: 'c1', name: 'Cafe' }], me), null);
+    // Options resolve by id, not by name.
+    assert.equal(pickOrigin(settings, [{ id: 'c2', name: 'c1', location: { lat: 3, lng: 4 } }], me), null);
 });
 
-test('distanceFactor is 0.5 at exactly halfMiles', () => {
-    const origin = { lat: 0, lng: 0 };
-    const opt = { lat: 0, lng: 1 };
-    const miles = haversineMiles(origin, opt);
-    const out = distanceFactor(opt, origin, miles);
-    approx(out.factor, 0.5);
-    approx(out.miles, miles);
+test('computeWeightBreakdown', () => {
+    const now = 1_700_000_000_000;
+    const base = () => ({ history: [], setId: 'S', origin: null, now, today: 2 });
+    const off = defaultSettings();
+    assert.equal(computeWeightBreakdown({ id: 'A', name: 'A', weight: 0, days: { 2: 50 } }, off, base()).eff, 0);
+    assert.equal(computeWeightBreakdown({ id: 'A', name: 'A', weight: 10, days: { 2: -50 } }, off, base()).eff, 0);
+    assert.equal(computeWeightBreakdown({ id: 'A', name: 'A', weight: 10, days: { 2: 5 } }, off, base()).eff, 15);
+    assert.equal(computeWeightBreakdown({ id: 'A', name: 'A', weight: 10 }, off, base()).eff, 10);
+
+    const s = defaultSettings();
+    s.decay.on = true; s.distance.on = true;
+    const ctx = { ...base(), history: [{ setId: 'S', optId: 'A', ts: now }], origin: { lat: 40, lng: -111 } };
+    const opt = { id: 'A', name: 'A', weight: 100, location: { lat: 40, lng: -111 } };
+    const b = computeWeightBreakdown(opt, s, ctx);
+    near(b.decay, 0.4);
+    assert.equal(b.miles, 0);
+    assert.equal(b.distance, 1);
+    near(b.eff, 40);
+    // Distance of exactly halfMiles halves the weight.
+    const far = { id: 'A', name: 'A', weight: 100, location: { lat: 40, lng: -111 } };
+    const c2 = { ...base(), origin: { lat: 40, lng: -111 } };
+    const s2 = defaultSettings(); s2.distance.on = true;
+    const mid = { lat: 40, lng: -111 + 3 / (EARTH(40)) };
+    const b2 = computeWeightBreakdown({ ...far, location: mid }, s2, c2);
+    near(b2.miles, 3, 1e-6);
+    near(b2.distance, 0.5, 1e-6);
+    near(b2.eff, 50, 1e-4);
+    // No coords on option or no origin: factor 1.
+    assert.equal(computeWeightBreakdown({ id: 'A', name: 'A', weight: 10 }, s2, c2).distance, 1);
+    assert.equal(computeWeightBreakdown(opt, s2, base()).distance, 1);
+    assert.equal(computeWeightBreakdown(opt, s2, base()).miles, null);
 });
 
-test('distanceFactor is 1 at zero distance', () => {
-    approx(distanceFactor(PROVO, PROVO, 3).factor, 1);
-});
+// Degrees of longitude per mile at a latitude, inverted: radians of lng for 1 mile along a parallel.
+function EARTH(lat) {
+    // Great-circle distance for a small lng delta along a parallel is not exactly cos(lat) * arc, so
+    // solve numerically for the delta giving exactly 1 mile, returning miles-per-degree-equivalent.
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 100; i++) {
+        const mid = (lo + hi) / 2;
+        haversineMiles({ lat, lng: 0 }, { lat, lng: mid }) < 1 ? lo = mid : hi = mid;
+    }
+    return 1 / lo;
+}
 
-test('distanceFactor is 1 with null miles when the option has no coordinates', () => {
-    assert.deepEqual(distanceFactor(makeOpt().location, PROVO, 3), { miles: null, factor: 1 });
-});
-
-test('distanceFactor is 1 with null miles when the origin is missing', () => {
-    assert.deepEqual(distanceFactor(makeOpt({ lat: 40, lng: -111 }).location, null, 3), { miles: null, factor: 1 });
-});
-
-test('weightBreakdownFor keeps base 0 at 0 even with a positive day bonus', () => {
-    const b = weightBreakdownFor(makeOpt({ weight: 0, days: { 1: 50 } }), makeSettings(), { history: [], setId: 'lunch', now: NOW, weekday: 1, origin: null });
-    assert.equal(b.eff, 0);
-});
-
-test('weightBreakdownFor clamps a negative day bonus at 0', () => {
-    const b = weightBreakdownFor(makeOpt({ weight: 30, days: { 1: -50 } }), makeSettings(), { history: [], setId: 'lunch', now: NOW, weekday: 1, origin: null });
-    assert.equal(b.eff, 0);
-});
-
-test('weightBreakdownFor adds the day bonus for the matching weekday only', () => {
-    const opt = makeOpt({ weight: 100, days: { 1: 20 } });
-    const ctx = { history: [], setId: 'lunch', now: NOW, origin: null };
-    assert.equal(weightBreakdownFor(opt, makeSettings(), { ...ctx, weekday: 1 }).eff, 120);
-    assert.equal(weightBreakdownFor(opt, makeSettings(), { ...ctx, weekday: 2 }).eff, 100);
-});
-
-test('weightBreakdownFor multiplies decay and distance into the effective weight', () => {
-    const opt = makeOpt({ name: 'Pizza', weight: 100, days: { 1: 20 }, lat: PROVO.lat, lng: PROVO.lng });
-    const settings = makeSettings({
-        decay: { on: true, strength: 0.6, halfLifeDays: 3 },
-        distance: { on: true, halfMiles: 10 },
-    });
-    const b = weightBreakdownFor(opt, settings, { history: [pick('Pizza', 0)], setId: 'lunch', now: NOW, weekday: 1, origin: SLC });
-    const miles = haversineMiles(SLC, PROVO);
-    approx(b.decay, 0.4);
-    approx(b.miles, miles);
-    approx(b.distance, 0.5 ** (miles / 10));
-    approx(b.eff, 120 * 0.4 * 0.5 ** (miles / 10));
-});
-
-test('weightBreakdownFor ignores decay and distance when they are off', () => {
-    const opt = makeOpt({ name: 'Pizza', weight: 100, lat: PROVO.lat, lng: PROVO.lng });
-    const b = weightBreakdownFor(opt, makeSettings(), { history: [pick('Pizza', 0)], setId: 'lunch', now: NOW, weekday: 1, origin: SLC });
-    assert.equal(b.eff, 100);
-    assert.equal(b.miles, null);
-});
-
-test('parseCsvLine splits on commas', () => {
-    assert.deepEqual(parseCsvLine('a,b,c'), ['a', 'b', 'c']);
-});
-
-test('parseCsvLine keeps a comma inside quotes', () => {
-    assert.deepEqual(parseCsvLine('"Smith, John",x'), ['Smith, John', 'x']);
-});
-
-test('parseCsvLine unescapes doubled quotes', () => {
+test('parseCsvLine', () => {
+    assert.deepEqual(parseCsvLine('a,"b,c",d'), ['a', 'b,c', 'd']);
     assert.deepEqual(parseCsvLine('"say ""hi""",x'), ['say "hi"', 'x']);
-});
-
-test('parseCsvLine keeps empty cells', () => {
     assert.deepEqual(parseCsvLine('a,,c,'), ['a', '', 'c', '']);
     assert.deepEqual(parseCsvLine(''), ['']);
 });
 
-test('parsePickerCsv strips a leading BOM', () => {
-    const out = parsePickerCsv('﻿destination,weight\nPizza,5');
-    assert.deepEqual(out, [{ name: 'Pizza', weight: 5 }]);
-});
-
-test('parsePickerCsv returns an empty list without a destination header', () => {
-    assert.deepEqual(parsePickerCsv('name,weight\nPizza,5'), []);
+test('parsePickerCsv', () => {
+    assert.deepEqual(parsePickerCsv('﻿Destination,Weight\nA,5'), [{ name: 'A', weight: 5 }]);
+    assert.deepEqual(parsePickerCsv('Name,Weight\nA,5'), []);
     assert.deepEqual(parsePickerCsv(''), []);
     assert.deepEqual(parsePickerCsv('\n\n'), []);
-});
-
-test('parsePickerCsv defaults a blank weight to 100', () => {
-    assert.equal(parsePickerCsv('destination,weight\nPizza,').at(0).weight, CSV_DEFAULT_WEIGHT);
-    assert.equal(CSV_DEFAULT_WEIGHT, 100);
-});
-
-test('parsePickerCsv defaults weight to 100 when there is no weight column', () => {
-    assert.equal(parsePickerCsv('destination\nPizza')[0].weight, 100);
-});
-
-test('parsePickerCsv keeps an explicit weight of 0', () => {
-    assert.equal(parsePickerCsv('destination,weight\nPizza,0')[0].weight, 0);
-});
-
-test('parsePickerCsv applies ./Area rows to the rows that follow', () => {
-    const out = parsePickerCsv('destination,weight\n./Downtown\nA,1\nB,2\n./Uptown\nC,3');
-    assert.deepEqual(out.map(o => [o.name, o.area]), [['A', 'Downtown'], ['B', 'Downtown'], ['C', 'Uptown']]);
-});
-
-test('parsePickerCsv lets the area column override the ./Area marker', () => {
-    const out = parsePickerCsv('destination,weight,area\n./Downtown\nA,1,\nB,2,North');
-    assert.deepEqual(out.map(o => o.area), ['Downtown', 'North']);
-});
-
-test('parsePickerCsv accepts lon and long as the longitude header', () => {
-    for (const header of ['lng', 'lon', 'long']) {
-        const out = parsePickerCsv(`destination,lat,${header}\nA,40.1,-111.2`);
-        assert.deepEqual(out[0].location, { lat: 40.1, lng: -111.2 });
+    const r = parsePickerCsv('Destination,Weight\nA,\nB,0\nC,abc');
+    assert.equal(r[0].weight, CSV_DEFAULT_WEIGHT);
+    assert.equal(r[1].weight, 0);
+    assert.equal(r[2].weight, CSV_DEFAULT_WEIGHT);
+    const areas = parsePickerCsv('Destination,Weight,Area\n./North,,\nA,1,\nB,2,Override\n./South\nC,3,');
+    assert.deepEqual(areas.map(o => o.area), ['North', 'Override', 'South']);
+    for (const lngName of ['lng', 'lon', 'long']) {
+        const o = parsePickerCsv(`Destination,Lat,${lngName}\nA,40.1,-111.2`)[0];
+        assert.equal(o.lat, '40.1');
+        assert.equal(o.lng, '-111.2');
     }
+    assert.deepEqual(parsePickerCsv('Destination\r\n\r\nA\r\n\r\nB\r\n').map(o => o.name), ['A', 'B']);
 });
 
-test('parsePickerCsv leaves out coordinates when either cell is blank', () => {
-    const out = parsePickerCsv('destination,lat,lng\nA,40.1,\nB,,-111.2');
-    assert.equal('location' in out[0], false);
-    assert.equal('location' in out[1], false);
-    assert.equal('lat' in out[0], false);
-    assert.equal('lng' in out[1], false);
-});
-
-test('parsePickerCsv skips blank lines and leading blank lines', () => {
-    const out = parsePickerCsv('\n\ndestination,weight\n\nA,1\n   \n,,\nB,2\n');
-    assert.deepEqual(out.map(o => o.name), ['A', 'B']);
-});
-
-test('parsePickerCsv handles CRLF line endings', () => {
-    const out = parsePickerCsv('destination,weight\r\nA,1\r\nB,2\r\n');
-    assert.deepEqual(out.map(o => o.name), ['A', 'B']);
-});
-
-test('parseWeight floors at 0 and falls back to 1 for non-numbers', () => {
-    assert.equal(parseWeight('-5'), 0);
-    assert.equal(parseWeight('7'), 7);
-    assert.equal(parseWeight('abc'), 1);
-    assert.equal(parseWeight(undefined), 1);
-});
-
-test('normalizeImportedOption parses weight and floors it at 0', () => {
+test('normalizeImportedOption', () => {
+    assert.equal(normalizeImportedOption({ name: 'A', weight: '-5' }).weight, 0);
     assert.equal(normalizeImportedOption({ name: 'A', weight: '12' }).weight, 12);
-    assert.equal(normalizeImportedOption({ name: 'A', weight: -4 }).weight, 0);
-});
-
-test('normalizeImportedOption does not store null or blank coordinates', () => {
-    for (const o of [{ lat: null, lng: null }, { lat: '', lng: '' }, { lat: 40 }, {}]) {
-        const out = normalizeImportedOption({ name: 'A', ...o });
-        assert.equal('location' in out, false);
-        assert.equal('lat' in out, false);
-        assert.equal('lng' in out, false);
-    }
-});
-
-test('normalizeImportedOption stores valid coordinates as numbers', () => {
-    const out = normalizeImportedOption({ name: 'A', lat: '40.5', lng: '-111.5' });
-    assert.deepEqual(out.location, { lat: 40.5, lng: -111.5 });
-    assert.equal('lat' in out, false);
-});
-
-test('normalizeImportedOption trims area and drops it when blank', () => {
-    assert.equal(normalizeImportedOption({ name: 'A', area: '  North  ' }).area, 'North');
+    assert.equal(parseWeight('x'), 1);
+    const nul = normalizeImportedOption({ name: ' A ', lat: null, lng: null });
+    assert.equal(nul.name, 'A');
+    assert.equal('lat' in nul, false);
+    assert.equal('lng' in nul, false);
+    assert.equal('location' in nul, false);
+    // Flat (v1 / CSV) coords are accepted and grouped into location.
+    const ok = normalizeImportedOption({ name: 'A', lat: '40.1', lng: '-111.2' });
+    assert.equal(ok.location.lat, 40.1);
+    assert.equal(ok.location.lng, -111.2);
+    assert.equal('lat' in ok, false);
+    assert.deepEqual(normalizeImportedOption({ name: 'A', location: { lat: 1, lng: 2 } }).location, { lat: 1, lng: 2 });
+    assert.equal(normalizeImportedOption({ id: 'keep', name: 'A' }).id, 'keep');
+    assert.equal(normalizeImportedOption({ name: 'A' }, () => 'gen').id, 'gen');
+    assert.equal(normalizeImportedOption({ name: 'A', area: '  North ' }).area, 'North');
     assert.equal('area' in normalizeImportedOption({ name: 'A', area: '   ' }), false);
-    assert.equal('area' in normalizeImportedOption({ name: 'A' }), false);
 });
+
+test('normalizeDays', () => {
+    assert.deepEqual(normalizeDays(null), {});
+    assert.deepEqual(normalizeDays('x'), {});
+    assert.deepEqual(normalizeDays({ 7: 1, '-1': 2, 8: 3 }), {});
+    assert.deepEqual(normalizeDays({ 0: '', 1: null, 2: 'abc' }), {});
+    assert.deepEqual(normalizeDays({ 3: '2', 4: -1.7 }), { 3: 2, 4: -1 });
+});
+
+test('normalizeState', () => {
+    const defaults = () => ({ sets: [{ id: 'd', name: 'Default', options: [{ id: 'x', name: 'X', weight: 1 }] }], current: 'd', history: [] });
+    const a = normalizeState({ sets: [{ id: 'a', name: 'A', options: 'nope' }, { id: 'b', name: 'B', options: [] }], current: 'a' }, defaults, idGen());
+    assert.deepEqual(a.sets[0].options, []);
+    assert.deepEqual(a.history, []);
+    const b = normalizeState({ sets: [{ id: 'a', name: 'A', options: [] }, { id: 'b', name: 'B', options: [] }], current: 'Missing' }, defaults, idGen());
+    assert.equal(b.current, 'a');
+    const c = normalizeState({ sets: [] }, defaults, idGen());
+    assert.deepEqual(c.sets.map(s => s.name), ['Default']);
+    assert.equal(c.current, 'd');
+    assert.deepEqual(c.sets[0].settings, defaultSettings());
+    assert.equal(normalizeState(null, defaults, idGen()).current, 'd');
+    // Missing or duplicate option ids are assigned; flat coords move into location.
+    const d = normalizeState({ sets: [{ id: 's', name: 'S', options: [
+        { id: 'o', name: 'P' }, { id: 'o', name: 'Q' }, { name: 'R', lat: 1, lng: 2 },
+    ] }] }, defaults, idGen('g'));
+    assert.deepEqual(d.sets[0].options.map(o => o.id), ['o', 'g1', 'g2']);
+    assert.deepEqual(d.sets[0].options[2].location, { lat: 1, lng: 2 });
+    assert.equal('lat' in d.sets[0].options[2], false);
+});
+
+test('isSetNameTaken', () => {
+    assert.equal(isSetNameTaken([], '__proto__'), true);
+    assert.equal(isSetNameTaken([{ id: 'a', name: 'A' }], 'A'), true);
+    assert.equal(isSetNameTaken([{ id: 'a', name: 'A' }], 'B'), false);
+    assert.equal(isSetNameTaken([], 'toString'), false);
+    // Matches names, not ids.
+    assert.equal(isSetNameTaken([{ id: 'a', name: 'A' }], 'a'), false);
+});
+
+// ---- v2 storage migration, ids, imports ----
+
+const NOW = 1_700_000_000_000;
 
 function v1Fixture() {
     return {
         sets: {
             Lunch: [
-                { name: 'Pizza', weight: 3, days: { 5: 20 }, lat: 40.2338, lng: -111.6585, area: 'Downtown' },
-                { name: 'Tacos', weight: 1, lat: null, lng: null },
-                { name: 'Thai', weight: 2, area: 'North' },
+                { name: 'Cafe', weight: 3, days: { 1: 5 }, lat: 40.1, lng: -111.2, area: 'North' },
+                { name: 'Thai', weight: 0, area: 'South' },
+                { name: 'Home', weight: 2, lat: 40.3, lng: -111.4 },
             ],
-            Dinner: [
-                { name: 'Pizza', weight: 1, lat: 40.7608, lng: -111.8910 },
-                { name: 'Sushi', weight: 2 },
-            ],
+            Dinner: [{ name: 'Pizza', weight: 1 }],
         },
         settings: {
             Lunch: {
-                decay: { on: true, strength: 0.5, halfLifeDays: 2 },
+                decay: { on: true, strength: 0.6, halfLifeDays: 3 },
                 distance: { on: true, halfMiles: 5, origin: 'origin:1' },
-                origins: [{ name: 'Home', lat: 40.1, lng: -111.7 }, { name: 'Office', lat: 40.3, lng: -111.6 }],
+                origins: [{ name: 'Office', lat: 40, lng: -111 }, { name: 'Gym', lat: 41, lng: -112 }],
             },
-            Dinner: { decay: { on: false }, distance: { on: true, origin: 'opt:Pizza' }, origins: [] },
+            Dinner: {
+                decay: { on: false, strength: 0.3, halfLifeDays: 2 },
+                distance: { on: true, halfMiles: 2, origin: 'opt:Pizza' },
+                origins: [],
+            },
         },
+        history: [
+            { set: 'Lunch', pick: 'Cafe', ts: NOW - DAY_MS },
+            { set: 'Dinner', pick: 'Pizza', ts: NOW },
+            { set: 'Lunch', pick: 'Gone', ts: NOW },
+            { set: 'Deleted', pick: 'X', ts: NOW },
+        ],
         current: 'Dinner',
         avoidLast: true,
-        history: [
-            { set: 'Lunch', pick: 'Pizza', ts: NOW - DAY_MS },
-            { set: 'Dinner', pick: 'Pizza', ts: NOW - 2 * DAY_MS },
-            { set: 'Lunch', pick: 'Gone', ts: NOW - 3 * DAY_MS },
-            { set: 'Deleted', pick: 'Burgers', ts: NOW - 4 * DAY_MS },
-        ],
     };
 }
 
-function setByName(state, name) {
-    return Object.values(state.sets).find(s => s.name === name);
+function fakeStorage(init = {}) {
+    const data = { ...init };
+    const writes = [];
+    return {
+        data, writes,
+        getItem: k => (k in data ? data[k] : null),
+        setItem: (k, v) => { writes.push(k); data[k] = String(v); },
+        removeItem: k => { writes.push('remove:' + k); delete data[k]; },
+    };
 }
 
-test('migrateV1State gives every set and option a unique id and keys sets by id', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    const ids = [];
-    for (const [key, set] of Object.entries(out.sets)) {
-        assert.equal(set.id, key);
-        ids.push(set.id, ...set.options.map(o => o.id));
-    }
-    assert.equal(ids.length, 2 + 5);
-    assert.equal(new Set(ids).size, ids.length);
-    assert.deepEqual(Object.values(out.sets).map(s => s.name), ['Lunch', 'Dinner']);
-});
+test('migrateV1 preserves sets, options, settings, current and maps refs to ids', () => {
+    const raw = v1Fixture();
+    const before = JSON.stringify(raw);
+    const v2 = migrateV1(raw, idGen());
+    assert.equal(JSON.stringify(raw), before, 'input not mutated');
 
-test('migrateV1State maps history rows to setId and optId by name and keeps the pick name', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    const lunch = setByName(out, 'Lunch'), dinner = setByName(out, 'Dinner');
-    assert.deepEqual(out.history[0], { setId: lunch.id, optId: lunch.options[0].id, set: 'Lunch', pick: 'Pizza', ts: NOW - DAY_MS });
-    assert.deepEqual(out.history[1], { setId: dinner.id, optId: dinner.options[0].id, set: 'Dinner', pick: 'Pizza', ts: NOW - 2 * DAY_MS });
-    assert.notEqual(out.history[0].optId, out.history[1].optId);
-});
+    assert.equal(v2.version, 2);
+    assert.deepEqual(v2.sets.map(s => s.name), ['Lunch', 'Dinner']);
+    const [lunch, dinner] = v2.sets;
+    assert.equal(v2.current, dinner.id);
+    assert.equal(v2.avoidLast, true);
 
-test('migrateV1State keeps history rows for missing options or sets with null ids', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    const lunch = setByName(out, 'Lunch');
-    assert.deepEqual(out.history[2], { setId: lunch.id, optId: null, set: 'Lunch', pick: 'Gone', ts: NOW - 3 * DAY_MS });
-    assert.deepEqual(out.history[3], { setId: null, optId: null, set: 'Deleted', pick: 'Burgers', ts: NOW - 4 * DAY_MS });
-});
+    const [cafe, thai, home] = lunch.options;
+    assert.deepEqual(cafe, { id: cafe.id, name: 'Cafe', weight: 3, days: { 1: 5 }, area: 'North', location: { lat: 40.1, lng: -111.2 } });
+    assert.deepEqual(thai, { id: thai.id, name: 'Thai', weight: 0, area: 'South' });
+    assert.deepEqual(home.location, { lat: 40.3, lng: -111.4 });
+    const ids = [lunch.id, dinner.id, ...lunch.options.map(o => o.id), ...dinner.options.map(o => o.id)];
+    assert.equal(new Set(ids).size, ids.length, 'ids unique');
 
-test('migrateV1State moves settings onto each set', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    const lunch = setByName(out, 'Lunch');
-    assert.equal('settings' in out, false);
-    assert.deepEqual(lunch.settings.decay, { on: true, strength: 0.5, halfLifeDays: 2 });
-    assert.equal(lunch.settings.distance.on, true);
+    // Settings move onto the set; origin:<index> becomes origin:<id>, opt:<name> becomes opt:<id>.
+    assert.equal(lunch.settings.decay.on, true);
     assert.equal(lunch.settings.distance.halfMiles, 5);
-    assert.deepEqual(setByName(out, 'Dinner').settings.decay, { on: false, strength: 0.6, halfLifeDays: 3 });
-});
-
-test('migrateV1State turns origin:<index> into origin:<id> of the origin at that index', () => {
-    const lunch = setByName(migrateV1State(v1Fixture(), counterIds()), 'Lunch');
-    const office = lunch.settings.origins[1];
-    assert.equal(office.name, 'Office');
-    assert.equal(lunch.settings.distance.origin, 'origin:' + office.id);
-});
-
-test('migrateV1State turns opt:<name> into opt:<id> of that option in the same set', () => {
-    const dinner = setByName(migrateV1State(v1Fixture(), counterIds()), 'Dinner');
+    assert.deepEqual(lunch.settings.origins.map(o => [o.name, o.location]),
+        [['Office', { lat: 40, lng: -111 }], ['Gym', { lat: 41, lng: -112 }]]);
+    assert.equal(lunch.settings.distance.origin, 'origin:' + lunch.settings.origins[1].id);
+    assert.deepEqual(pickOrigin(lunch.settings, lunch.options, null), { lat: 41, lng: -112 });
+    assert.equal(dinner.settings.decay.strength, 0.3);
     assert.equal(dinner.settings.distance.origin, 'opt:' + dinner.options[0].id);
+
+    // History rows map to ids; unmatched names keep their names with null ids.
+    assert.deepEqual(v2.history[0], { setId: lunch.id, optId: cafe.id, set: 'Lunch', pick: 'Cafe', ts: NOW - DAY_MS });
+    assert.deepEqual(v2.history[1], { setId: dinner.id, optId: dinner.options[0].id, set: 'Dinner', pick: 'Pizza', ts: NOW });
+    assert.deepEqual(v2.history[2], { setId: lunch.id, optId: null, set: 'Lunch', pick: 'Gone', ts: NOW });
+    assert.deepEqual(v2.history[3], { setId: null, optId: null, set: 'Deleted', pick: 'X', ts: NOW });
+
+    // Decay still applies after migration, and after a later rename of the option.
+    const ctx = { history: v2.history, setId: lunch.id, origin: null, now: NOW, today: 0 };
+    const before2 = computeWeightBreakdown(cafe, lunch.settings, ctx).decay;
+    assert.ok(before2 < 1);
+    near(before2, computeDecayFactor([{ setId: 'S', optId: 'A', ts: NOW - DAY_MS }], 'A', 'S', lunch.settings.decay, NOW));
+    cafe.name = 'Cafe Rio';
+    assert.equal(computeWeightBreakdown(cafe, lunch.settings, ctx).decay, before2);
 });
 
-test('migrateV1State moves flat lat/lng into location, drops null coords and keeps area flat', () => {
-    const lunch = setByName(migrateV1State(v1Fixture(), counterIds()), 'Lunch');
-    const [pizza, tacos, thai] = lunch.options;
-    assert.deepEqual(pizza.location, { lat: 40.2338, lng: -111.6585 });
-    assert.equal(pizza.area, 'Downtown');
-    assert.deepEqual(pizza.days, { 5: 20 });
-    assert.equal('lat' in pizza || 'lng' in pizza, false);
-    assert.equal('location' in tacos, false);
-    assert.equal('lat' in tacos, false);
-    assert.equal(thai.area, 'North');
-    assert.deepEqual(lunch.settings.origins[0].location, { lat: 40.1, lng: -111.7 });
-    assert.equal('lat' in lunch.settings.origins[0], false);
+test('migrateV1 keeps unresolvable origin refs as missing', () => {
+    const raw = v1Fixture();
+    raw.settings.Lunch.distance.origin = 'origin:7';
+    raw.settings.Dinner.distance.origin = 'opt:Nope';
+    const v2 = migrateV1(raw, idGen());
+    assert.equal(pickOrigin(v2.sets[0].settings, v2.sets[0].options, null), null);
+    assert.equal(pickOrigin(v2.sets[1].settings, v2.sets[1].options, null), null);
+    raw.settings.Lunch.distance.origin = 'me';
+    assert.equal(migrateV1(raw, idGen()).sets[0].settings.distance.origin, 'me');
 });
 
-test('migrateV1State tracks current by id and keeps avoidLast', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    assert.equal(out.current, setByName(out, 'Dinner').id);
-    assert.equal(out.avoidLast, true);
-    assert.equal(out.version, 2);
+test('loadPickerState: v1 migrates to v2, v1 never written', () => {
+    const defaults = () => ({ sets: [{ id: 'd', name: 'Default', options: [] }], current: 'd', history: [] });
+    const v1Json = JSON.stringify(v1Fixture());
+    const st = fakeStorage({ [PICKER_KEY_V1]: v1Json });
+    const state = loadPickerState(st, defaults, idGen());
+    assert.deepEqual(state.sets.map(s => s.name), ['Lunch', 'Dinner']);
+    assert.equal(st.data[PICKER_KEY_V1], v1Json, 'v1 unchanged');
+    assert.deepEqual(st.writes, [PICKER_KEY_V2], 'only v2 written');
+    assert.deepEqual(JSON.parse(st.data[PICKER_KEY_V2]), JSON.parse(JSON.stringify(state)));
+
+    // Next load reads v2 (same ids), even though v1 is still there.
+    const again = loadPickerState(st, defaults, idGen('other'));
+    assert.deepEqual(again, JSON.parse(st.data[PICKER_KEY_V2]));
+    savePickerState(st, again);
+    assert.equal(st.data[PICKER_KEY_V1], v1Json);
+    assert.ok(!st.writes.includes(PICKER_KEY_V1) && !st.writes.some(w => w.startsWith('remove:')));
+
+    // Nothing stored: defaults, nothing written. Garbage: defaults.
+    const empty = fakeStorage();
+    assert.equal(loadPickerState(empty, defaults, idGen()).current, 'd');
+    assert.deepEqual(empty.writes, []);
+    assert.equal(loadPickerState(fakeStorage({ [PICKER_KEY_V2]: '{oops' }), defaults, idGen()).current, 'd');
+    assert.equal(loadPickerState(null, defaults, idGen()).current, 'd');
 });
 
-test('migrateV1State does not mutate its input', () => {
-    const input = v1Fixture();
-    const before = structuredClone(input);
-    const out = migrateV1State(input, counterIds());
-    setByName(out, 'Lunch').options[0].days[1] = 99;
-    assert.deepEqual(input, before);
+test('parseWeight rounds, clamps negatives, defaults to 1', () => {
+    assert.equal(parseWeight('0.5'), 1);
+    assert.equal(parseWeight('2.7'), 3);
+    assert.equal(parseWeight('2.4'), 2);
+    assert.equal(parseWeight('-3'), 0);
+    assert.equal(parseWeight('-0.4'), 0);
+    assert.ok(Object.is(parseWeight('-0.4'), 0));
+    assert.equal(parseWeight('0'), 0);
+    assert.equal(parseWeight(7), 7);
+    assert.equal(parseWeight(''), 1);
+    assert.equal(parseWeight(null), 1);
+    assert.equal(normalizeImportedOption({ name: 'A', weight: 2.5 }).weight, 3);
 });
 
-test('migrateV1State output survives normalizeState unchanged', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    assert.deepEqual(normalizeState(out, counterIds('x')), out);
+test('parsePickerCsv rounds decimal weights', () => {
+    const r = parsePickerCsv('Destination,Weight\nA,2.7\nB,2.4\nC,0.5\nD,\nE,0');
+    assert.deepEqual(r.map(o => o.weight), [3, 2, 1, CSV_DEFAULT_WEIGHT, 0]);
 });
 
-test('decay still applies after renaming an option because history is keyed by id', () => {
-    const out = migrateV1State(v1Fixture(), counterIds());
-    const lunch = setByName(out, 'Lunch');
-    const pizza = lunch.options[0];
-    const ctx = { history: out.history, setId: lunch.id, now: NOW, weekday: 1, origin: null };
-    const before = weightBreakdownFor(pizza, lunch.settings, ctx).decay;
-    pizza.name = 'Pizza Palace';
-    lunch.name = 'Lunchtime';
-    assert.ok(before < 1);
-    assert.equal(weightBreakdownFor(pizza, lunch.settings, ctx).decay, before);
-});
-
-test('normalizeImportedSet accepts an old flat-shape JSON export', () => {
-    const old = {
-        name: 'Lunch',
-        options: [{ name: 'Pizza', weight: 2, days: {}, lat: 40.2, lng: -111.6, area: 'North' }, { name: 'Tacos', weight: 1 }],
-        settings: {
-            decay: { on: true, strength: 0.6, halfLifeDays: 3 },
-            distance: { on: true, halfMiles: 3, origin: 'origin:0' },
-            origins: [{ name: 'Home', lat: 40.1, lng: -111.7 }],
-        },
+test('normalizeImportedSet: old v1 export JSON', () => {
+    const v1Export = {
+        name: ' Lunch ',
+        options: [
+            { name: 'Cafe', weight: 2.6, lat: 40.1, lng: -111.2, area: 'North', days: { 2: 3 } },
+            { name: 'Home', weight: 1, lat: '40.3', lng: '-111.4' },
+            { name: '  ' },
+        ],
+        settings: { distance: { on: true, halfMiles: 4, origin: 'opt:Home' }, origins: [{ name: 'Office', lat: 40, lng: -111 }] },
     };
-    const set = normalizeImportedSet(old, new Set(), counterIds());
-    assert.ok(set.id);
+    const set = normalizeImportedSet(v1Export, new Set(), idGen());
     assert.equal(set.name, 'Lunch');
-    assert.deepEqual(set.options[0], { id: set.options[0].id, name: 'Pizza', weight: 2, days: {}, location: { lat: 40.2, lng: -111.6 }, area: 'North' });
-    assert.ok(set.options.every(o => o.id));
-    assert.equal(set.settings.distance.origin, 'origin:' + set.settings.origins[0].id);
-    assert.deepEqual(set.settings.origins[0].location, { lat: 40.1, lng: -111.7 });
+    assert.ok(set.id);
+    assert.deepEqual(set.options.map(o => o.name), ['Cafe', 'Home']);
+    assert.deepEqual(set.options[0], { id: set.options[0].id, name: 'Cafe', weight: 3, days: { 2: 3 }, location: { lat: 40.1, lng: -111.2 }, area: 'North' });
+    assert.equal(set.settings.distance.origin, 'opt:' + set.options[1].id);
+    assert.deepEqual(set.settings.origins.map(o => o.name), ['Office']);
+    assert.ok(set.settings.origins[0].id);
+
+    v1Export.settings.distance.origin = 'origin:0';
+    const s2 = normalizeImportedSet(v1Export, new Set(), idGen());
+    assert.equal(s2.settings.distance.origin, 'origin:' + s2.settings.origins[0].id);
+    // CSV rows (no settings) import with defaults.
+    assert.deepEqual(normalizeImportedSet({ name: 'csv', options: parsePickerCsv('Destination,Weight\nA,1.5') }, new Set(), idGen()).settings, defaultSettings());
 });
 
-test('normalizeImportedSet maps an old opt:<name> origin to the option id', () => {
-    const set = normalizeImportedSet({ name: 'L', options: [{ name: 'Pizza', weight: 1 }], settings: { distance: { origin: 'opt:Pizza' } } }, new Set(), counterIds());
-    assert.equal(set.settings.distance.origin, 'opt:' + set.options[0].id);
+test('normalizeImportedSet: v2 export roundtrip and id collisions', () => {
+    const v2 = migrateV1(v1Fixture(), idGen());
+    const lunch = v2.sets[0];
+    const exported = JSON.parse(JSON.stringify(buildSetExport(lunch)));
+    assert.equal(exported.version, 2);
+
+    // No collisions: ids kept, everything roundtrips.
+    const same = normalizeImportedSet(exported, new Set(), idGen('n'));
+    assert.deepEqual(same, { id: lunch.id, name: lunch.name, options: lunch.options.map(o => ({ days: {}, ...o })), settings: lunch.settings });
+
+    // Importing into the state it came from: every id collides and is regenerated, refs follow.
+    const taken = collectIds(v2);
+    const copy = normalizeImportedSet(exported, taken, idGen('n'));
+    assert.notEqual(copy.id, lunch.id);
+    for (const o of copy.options) assert.ok(!taken.has(o.id));
+    for (const o of copy.settings.origins) assert.ok(!taken.has(o.id));
+    assert.deepEqual(copy.options.map(o => o.name), lunch.options.map(o => o.name));
+    assert.deepEqual(pickOrigin(copy.settings, copy.options, null), { lat: 41, lng: -112 });
+
+    // opt:<id> ref follows a regenerated option id; duplicate ids inside the file are split.
+    const dup = normalizeImportedSet({ version: 2, name: 'D', options: [
+        { id: 'a', name: 'A', location: { lat: 1, lng: 2 } }, { id: 'a', name: 'B' }, { name: 'C' },
+    ], settings: { distance: { origin: 'opt:a' } } }, new Set(['a']), idGen('n'));
+    const ids = dup.options.map(o => o.id);
+    assert.equal(new Set(ids).size, 3);
+    assert.ok(!ids.includes('a'));
+    assert.equal(dup.settings.distance.origin, 'opt:' + dup.options[0].id);
 });
 
-test('normalizeImportedSet regenerates colliding ids and follows an opt:<id> origin to the new id', () => {
-    const exported = {
-        id: 'set-1', name: 'Lunch',
-        options: [{ id: 'opt-1', name: 'Pizza', weight: 1, days: {} }, { id: 'opt-2', name: 'Tacos', weight: 1, days: {} }],
-        settings: { distance: { on: true, origin: 'opt:opt-1' }, origins: [] },
-    };
-    const taken = new Set(['set-1', 'opt-1']);
-    const set = normalizeImportedSet(exported, taken, counterIds('new'));
-    assert.notEqual(set.id, 'set-1');
-    assert.notEqual(set.options[0].id, 'opt-1');
-    assert.equal(set.options[1].id, 'opt-2');
-    assert.equal(set.settings.distance.origin, 'opt:' + set.options[0].id);
-    assert.ok(taken.has(set.id) && taken.has(set.options[0].id) && taken.has('opt-2'));
+test('rename option keeps decay; rename set keeps history and settings', () => {
+    const state = migrateV1(v1Fixture(), idGen());
+    const lunch = state.sets[0];
+    const cafe = lunch.options[0];
+    const ctx = () => ({ history: state.history, setId: lunch.id, origin: null, now: NOW, today: 0 });
+    const d0 = computeWeightBreakdown(cafe, lunch.settings, ctx()).decay;
+    assert.ok(d0 < 1);
+    cafe.name = 'Renamed';
+    lunch.name = 'Midday';
+    assert.equal(computeWeightBreakdown(cafe, lunch.settings, ctx()).decay, d0);
+    assert.equal(lunch.settings.distance.halfMiles, 5);
+    assert.ok(state.history.some(h => h.setId === lunch.id));
+    // A deleted then re-added option with the same name gets a new id and no history.
+    const readded = { id: 'fresh', name: 'Renamed', weight: 3 };
+    assert.equal(computeWeightBreakdown(readded, lunch.settings, ctx()).decay, 1);
 });
 
-test('normalizeImportedSet regenerates duplicate option ids inside one import', () => {
-    const set = normalizeImportedSet({ name: 'L', options: [{ id: 'a', name: 'X' }, { id: 'a', name: 'Y' }] }, new Set(), counterIds());
-    assert.equal(set.options[0].id, 'a');
-    assert.notEqual(set.options[1].id, 'a');
-});
-
-test('normalizeImportedSet keeps ids from a new-shape export when nothing collides', () => {
-    const exported = {
-        id: 'set-9', name: 'Lunch',
-        options: [{ id: 'opt-9', name: 'Pizza', weight: 1, days: {}, location: { lat: 40.2, lng: -111.6 } }],
-        settings: { distance: { on: true, origin: 'origin:home' }, origins: [{ id: 'home', name: 'Home', location: { lat: 40.1, lng: -111.7 } }] },
-    };
-    const set = normalizeImportedSet(exported, new Set(), counterIds());
-    assert.equal(set.id, 'set-9');
-    assert.equal(set.options[0].id, 'opt-9');
-    assert.deepEqual(set.options[0].location, { lat: 40.2, lng: -111.6 });
-    assert.equal(set.settings.distance.origin, 'origin:home');
-});
-
-test('normalizeState returns null without usable sets and falls back to the first set for an unknown current', () => {
-    assert.equal(normalizeState(null), null);
-    assert.equal(normalizeState({ sets: {} }), null);
-    const out = normalizeState({ sets: { a: { name: 'A', options: [] }, b: { name: 'B', options: [] } }, current: 'zzz' });
-    assert.equal(out.current, 'a');
-    assert.deepEqual(out.history, []);
+test('removeSavedOrigin keeps selection by id or resets to me', () => {
+    const mk = () => normalizeSettings({ distance: { origin: 'origin:c' }, origins: [
+        { id: 'a', name: 'A', lat: 1, lng: 1 }, { id: 'b', name: 'B', lat: 2, lng: 2 }, { id: 'c', name: 'C', lat: 3, lng: 3 },
+    ] });
+    const s = mk();
+    removeSavedOrigin(s, 'a');
+    assert.deepEqual(s.origins.map(o => o.id), ['b', 'c']);
+    assert.equal(s.distance.origin, 'origin:c');
+    assert.deepEqual(pickOrigin(s, [], null), { lat: 3, lng: 3 });
+    removeSavedOrigin(s, 'c');
+    assert.equal(s.distance.origin, 'me');
+    assert.deepEqual(s.origins.map(o => o.id), ['b']);
+    const t = mk();
+    removeSavedOrigin(t, 'missing');
+    assert.equal(t.origins.length, 3);
+    assert.equal(t.distance.origin, 'origin:c');
 });

@@ -1,0 +1,13 @@
+# The web image needs apache/, src/ and the asset build inputs (see
+# Dockerfile); keep the build context to those.
+*
+!apache
+!src
+!package.json
+!package-lock.json
+!tailwind.config.js
+!scripts/build-words.mjs
+# Built inside the image, or stamped by the build arg; never from the host.
+src/assets/app.css
+src/assets/words.json
+src/VERSION

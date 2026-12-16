@@ -1,223 +1,328 @@
 #!/usr/bin/env bash
-# Tests the git/state logic of scripts/deploy.sh (.deploy-previous, --rollback,
-# dirty-tree check, rebuild-path check) against a throwaway repo. docker, curl
-# and sleep are faked on PATH; nothing touches real containers or this checkout.
+# Tests scripts/deploy.sh against a throwaway git repo, with fake docker, curl
+# and sleep first on PATH. Needs bash, git and flock; writes only under a
+# mktemp dir, so it runs from a read-only checkout too.
 #
 # Usage: bash scripts/test-deploy.sh
-set -uo pipefail
+#
+# Fakes are steered by env vars:
+#   FAKE_UP_FAIL=1     docker compose up exits 1
+#   FAKE_PORT_FAIL=1   docker compose port exits 1 (prints nothing)
+#   FAKE_CURL_FAIL=1   every curl exits 22
+#   FAKE_EMPTY_VOICES=1 Storyvoice responds with an empty voice list
+#   FAKE_SV_STATUS=x   docker inspect prints x (default healthy)
+set -u
 
-DEPLOY_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy.sh"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy.sh"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
 
-export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
-export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+export GIT_CONFIG_NOSYSTEM=1 HOME="$T/home"
+mkdir -p "$HOME"
 
-# --- Fakes on PATH -------------------------------------------------------------
-BIN="$WORK/bin"
-mkdir -p "$BIN"
-export DOCKER_LOG="$WORK/docker.log"
+# --- Fakes --------------------------------------------------------------------
+FAKEBIN="$T/bin"
+mkdir -p "$FAKEBIN"
+DOCKER_LOG="$T/docker.log"
+CURL_LOG="$T/curl.log"
+export DOCKER_LOG CURL_LOG
 
-cat > "$BIN/docker" <<'EOF'
+cat > "$FAKEBIN/docker" <<'EOF'
 #!/usr/bin/env bash
-echo "$*" >> "$DOCKER_LOG"
-if [ "$*" = "compose port web 80" ]; then echo "0.0.0.0:8083"; fi
+echo "APP_VERSION=${APP_VERSION:-} docker $*" >> "$DOCKER_LOG"
+case "$1 ${2:-}" in
+    "compose up") [ "${FAKE_UP_FAIL:-0}" = 1 ] && exit 1 ;;
+    "compose port")
+        [ "${FAKE_PORT_FAIL:-0}" = 1 ] && exit 1
+        echo "0.0.0.0:8080" ;;
+    "compose ps") echo "fakesvid" ;;
+    "compose logs") echo "fake compose logs" ;;
+    inspect*) echo "${FAKE_SV_STATUS:-healthy}" ;;
+esac
 exit 0
 EOF
 
-# FAKE_HEALTH=ok answers both health URLs; anything else fails like curl -f on a 5xx.
-cat > "$BIN/curl" <<'EOF'
+cat > "$FAKEBIN/curl" <<'EOF'
 #!/usr/bin/env bash
-[ "${FAKE_HEALTH:-ok}" = ok ] || exit 22
-for a in "$@"; do
-    case "$a" in *storyvoice/api/status) echo '{"voices":[{"id":"af_heart"}]}' ;; esac
-done
+echo "curl $*" >> "$CURL_LOG"
+[ "${FAKE_CURL_FAIL:-0}" = 1 ] && exit 22
+url="${!#}"
+# An empty published port (docker compose port failed) can't connect.
+case "$url" in http://localhost:/*) exit 7 ;; esac
+case "$url" in
+    *storyvoice/api/status)
+        if [ "${FAKE_EMPTY_VOICES:-0}" = 1 ]; then
+            echo '{"voices":[]}'
+        else
+            echo '{"voices":[{"id":"fake"}]}'
+        fi ;;
+esac
 exit 0
 EOF
 
-printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/sleep"
+# deploy.sh sleeps between health-check tries; don't wait for real.
+printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/sleep"
+chmod +x "$FAKEBIN/docker" "$FAKEBIN/curl" "$FAKEBIN/sleep"
 
-FLOCK_NOTE="real flock"
-if ! command -v flock >/dev/null 2>&1; then
-    # macOS has no flock; the lock isn't under test, so a no-op stands in.
-    printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/flock"
-    FLOCK_NOTE="fake flock (none installed)"
-fi
-chmod +x "$BIN"/*
-export PATH="$BIN:$PATH"
-
-# --- Helpers -------------------------------------------------------------------
-FAILS=0
-CASE_OK=1
-note_fail() { echo "    $*"; CASE_OK=0; }
-
-assert_eq() { # expected actual label
-    [ "$1" = "$2" ] || note_fail "$3: expected '$1', got '$2'"
-}
-assert_contains() { # haystack needle label
-    [[ "$1" == *"$2"* ]] || note_fail "$3: missing '$2'"
-}
-assert_not_contains() {
-    [[ "$1" != *"$2"* ]] || note_fail "$3: unexpected '$2'"
-}
-
-run_case() { # name function
-    CASE_OK=1
-    "$2"
-    if [ "$CASE_OK" = 1 ]; then echo "PASS  $1"; else echo "FAIL  $1"; FAILS=$((FAILS + 1)); fi
-}
-
-# Builds origin (bare) with commits A and B, B changing $1, and a clone at A.
-# Sets REPO, A, B.
-setup() {
-    local changed="${1:-src/index.php}" dir
-    dir="$(mktemp -d "$WORK/case.XXXX")"
-    local seed="$dir/seed"
-    git init -q -b main "$seed"
-    mkdir -p "$seed/scripts" "$seed/src" "$seed/storyvoice" "$seed/apache"
-    cp "$DEPLOY_SH" "$seed/scripts/deploy.sh"
-    echo "FROM php" > "$seed/Dockerfile"
-    echo "services: {}" > "$seed/docker-compose.yml"
-    echo "v1" > "$seed/src/index.php"
-    echo "v1" > "$seed/storyvoice/app.py"
-    echo "v1" > "$seed/apache/site.conf"
-    git -C "$seed" add -A && git -C "$seed" commit -q -m A
-    A="$(git -C "$seed" rev-parse HEAD)"
-    echo "v2" >> "$seed/$changed"
-    git -C "$seed" commit -q -am B
-    B="$(git -C "$seed" rev-parse HEAD)"
-
-    git clone -q --bare "$seed" "$dir/origin.git"
-    git clone -q "$dir/origin.git" "$dir/repo"
-    REPO="$dir/repo"
-    git -C "$REPO" reset -q --hard "$A"
+# --- Fixture ------------------------------------------------------------------
+# origin: bare repo whose main has commits A then B. work: clone of it, with
+# deploy.sh copied in untracked (as scripts/deploy.sh, so its cd lands in work).
+ORIGIN="$T/origin.git" WORK="$T/work" A="" B=""
+setup_repo() {
+    rm -rf "$ORIGIN" "$WORK" "$T/seed" "$DOCKER_LOG" "$CURL_LOG"
+    git init -q --bare -b main "$ORIGIN"
+    git init -q -b main "$T/seed"
+    (
+        cd "$T/seed" || exit 1
+        echo one > app.txt
+        git add app.txt && git commit -q -m A
+        echo two > app.txt
+        git commit -q -am B
+        git push -q "$ORIGIN" main
+    )
+    A="$(git -C "$T/seed" rev-parse HEAD~1)"
+    B="$(git -C "$T/seed" rev-parse HEAD)"
+    git clone -q "$ORIGIN" "$WORK"
+    git -C "$WORK" reset -q --hard "$A"
+    mkdir -p "$WORK/scripts"
+    cp "$SRC" "$WORK/scripts/deploy.sh"
     : > "$DOCKER_LOG"
+    : > "$CURL_LOG"
 }
 
-# Runs deploy.sh in $REPO; sets RC and OUT (stdout+stderr).
-deploy() {
-    OUT="$(cd "$REPO" && bash scripts/deploy.sh "$@" 2>&1)"
+# Runs deploy.sh in $WORK; extra env as leading VAR=x words. Sets RC and OUT.
+OUT="$T/out.txt" RC=0
+run_deploy() {
+    local envs=()
+    while [ $# -gt 0 ] && [[ "$1" == *=* ]]; do envs+=("$1"); shift; done
+    (cd "$WORK" && env PATH="$FAKEBIN:$PATH" "${envs[@]}" bash scripts/deploy.sh "$@") > "$OUT" 2>&1
     RC=$?
 }
 
-state() { cat "$REPO/.deploy-previous" 2>/dev/null; }
-head_sha() { git -C "$REPO" rev-parse HEAD; }
+head_of() { git -C "$WORK" rev-parse HEAD; }
+short() { git -C "$WORK" rev-parse --short "$1"; }
+state() { cat "$WORK/.deploy-previous" 2>/dev/null || echo "<missing>"; }
 
-# --- Cases ---------------------------------------------------------------------
-t_success_writes_ok() {
-    setup
-    deploy
-    assert_eq 0 "$RC" "exit code"
-    assert_eq "$A $B ok" "$(state)" ".deploy-previous"
-    assert_eq "$B" "$(head_sha)" "HEAD"
+# --- Asserts ------------------------------------------------------------------
+CASE_FAILED=0
+fail() { CASE_FAILED=1; echo "    $*"; }
+assert_eq() { # expected actual label
+    [ "$1" = "$2" ] || fail "$3: expected [$1], got [$2]"
+}
+assert_contains() { # file needle label
+    grep -qF -- "$2" "$1" || fail "$3: [$2] not found in $(basename "$1")"
+}
+assert_not_contains() {
+    ! grep -qF -- "$2" "$1" || fail "$3: [$2] unexpectedly in $(basename "$1")"
+}
+assert_file_eq() { # file expected-content label
+    assert_eq "$2" "$(cat "$1" 2>/dev/null || echo "<missing>")" "$3"
+}
+# Every compose up was a rebuild stamped with the expected short hash.
+assert_up_build() { # expected-short-hash
+    local ups
+    ups="$(grep ' compose up' "$DOCKER_LOG")"
+    [ -n "$ups" ] || { fail "no docker compose up call"; return; }
+    while IFS= read -r line; do
+        assert_eq "APP_VERSION=$1 docker compose up -d --build --remove-orphans" "$line" "up call"
+    done <<< "$ups"
 }
 
-t_noop_leaves_record() {
-    setup
-    git -C "$REPO" reset -q --hard "$B"
-    echo "sentinel1 sentinel2 ok" > "$REPO/.deploy-previous"
-    deploy
-    assert_eq 0 "$RC" "exit code"
-    assert_eq "sentinel1 sentinel2 ok" "$(state)" ".deploy-previous"
+PASSED=0 FAILED=0 KNOWN=0
+# run_case name func [known-fail]
+run_case() {
+    CASE_FAILED=0
+    setup_repo
+    "$2" > "$T/case.txt"
+    if [ "$CASE_FAILED" = 0 ]; then
+        PASSED=$((PASSED + 1))
+        if [ "${3:-}" = known ]; then
+            echo "PASS (was KNOWN-FAIL; drop the marker)  $1"
+        else
+            echo "PASS  $1"
+        fi
+    elif [ "${3:-}" = known ]; then
+        KNOWN=$((KNOWN + 1))
+        echo "KNOWN-FAIL  $1"
+        cat "$T/case.txt"
+    else
+        FAILED=$((FAILED + 1))
+        echo "FAIL  $1"
+        cat "$T/case.txt"
+        echo "    --- deploy output:"
+        sed 's/^/    /' "$OUT"
+    fi
 }
 
-t_failed_health_pending() {
-    setup
-    FAKE_HEALTH=fail deploy
-    assert_eq 1 "$RC" "exit code"
-    assert_eq "$A $B pending" "$(state)" ".deploy-previous"
-    assert_contains "$OUT" "ERROR: health check" "output"
+# --- Cases --------------------------------------------------------------------
+MSG_DIRTY="ERROR: tracked files were edited on this server"
+MSG_ROLLBACK_HINT="To roll back:  scripts/deploy.sh --rollback"
+
+case_deploy_ok() {
+    run_deploy
+    assert_eq 0 "$RC" "exit"
+    assert_eq "$B" "$(head_of)" "HEAD"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B ok" "state"
+    assert_up_build "$(short "$B")"
+    assert_contains "$OUT" "Deployed $(short "$B")." "output"
 }
 
-t_rollback_after_failure() {
-    setup
-    FAKE_HEALTH=fail deploy
-    deploy --rollback
-    assert_eq 0 "$RC" "rollback exit code"
-    assert_eq "$A" "$(head_sha)" "HEAD after rollback"
-    assert_eq "$A $B rolled-back" "$(state)" ".deploy-previous"
-    deploy --rollback
-    assert_eq 1 "$RC" "second rollback exit code"
-    assert_contains "$OUT" "nothing to roll back" "second rollback output"
-    assert_eq "$A" "$(head_sha)" "HEAD after second rollback"
-    assert_eq "$A $B rolled-back" "$(state)" ".deploy-previous after second rollback"
+case_noop_deploy() {
+    git -C "$WORK" reset -q --hard "$B"
+    echo "x y ok" > "$WORK/.deploy-previous"
+    run_deploy
+    assert_eq 0 "$RC" "exit"
+    assert_file_eq "$WORK/.deploy-previous" "x y ok" "state untouched"
+    assert_up_build "$(short "$B")"
 }
 
-t_rollback_refuses_when_ok() {
-    setup
-    deploy
-    deploy --rollback
-    assert_eq 1 "$RC" "exit code"
-    assert_contains "$OUT" "nothing to roll back" "output"
-    assert_eq "$B" "$(head_sha)" "HEAD"
-    assert_eq "$A $B ok" "$(state)" ".deploy-previous"
+case_health_fail() {
+    run_deploy FAKE_CURL_FAIL=1
+    assert_eq 1 "$RC" "exit"
+    assert_eq "$B" "$(head_of)" "HEAD"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_contains "$OUT" "ERROR: health check http://localhost:8080/ failed" "output"
+    assert_contains "$OUT" "$MSG_ROLLBACK_HINT" "output"
+    assert_up_build "$(short "$B")"
 }
 
-t_rollback_refuses_head_not_to() {
-    setup
-    echo "$A $B pending" > "$REPO/.deploy-previous"
-    deploy --rollback
-    assert_eq 1 "$RC" "exit code"
-    assert_contains "$OUT" "nothing to roll back" "output"
-    assert_eq "$A" "$(head_sha)" "HEAD"
-    assert_eq "$A $B pending" "$(state)" ".deploy-previous"
+case_empty_voices_pending() {
+    run_deploy FAKE_EMPTY_VOICES=1
+    assert_eq 1 "$RC" "deploy exit"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_contains "$OUT" "ERROR: health check http://localhost:8080/storyvoice/api/status failed" "output"
+    assert_contains "$OUT" "$MSG_ROLLBACK_HINT" "rollback hint"
 }
 
-t_dirty_blocks_pull() {
-    setup
-    echo "hotfix" >> "$REPO/src/index.php"
-    deploy
-    assert_eq 1 "$RC" "exit code"
-    assert_contains "$OUT" "tracked files were edited" "output"
-    assert_eq "$A" "$(head_sha)" "HEAD"
+case_rollback_after_fail() {
+    run_deploy FAKE_CURL_FAIL=1
+    assert_eq 1 "$RC" "failed deploy exit"
+    : > "$DOCKER_LOG"
+    run_deploy --rollback
+    assert_eq 0 "$RC" "rollback exit"
+    assert_eq "$A" "$(head_of)" "HEAD after rollback"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B rolled-back" "state"
+    assert_contains "$OUT" "==> rolling back to ${A:0:7}" "output"
+    assert_up_build "$(short "$A")"
+    : > "$DOCKER_LOG"
+    run_deploy --rollback
+    assert_eq 1 "$RC" "second rollback exit"
+    assert_contains "$OUT" "ERROR: nothing to roll back; no failed deploy left ${A:0:7} live" "second rollback output"
+    assert_eq "$A" "$(head_of)" "HEAD after second rollback"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B rolled-back" "state after second rollback"
+    assert_eq "" "$(cat "$DOCKER_LOG")" "no docker calls on refusal"
 }
 
-t_dirty_allowed_no_pull() {
-    setup
-    echo "hotfix" >> "$REPO/src/index.php"
-    deploy --no-pull
-    assert_eq 0 "$RC" "exit code"
-    assert_eq "$A" "$(head_sha)" "HEAD"
+case_rollback_when_ok() {
+    run_deploy
+    assert_eq 0 "$RC" "deploy exit"
+    : > "$DOCKER_LOG"
+    run_deploy --rollback
+    assert_eq 1 "$RC" "rollback exit"
+    assert_contains "$OUT" "ERROR: nothing to roll back; no failed deploy left ${B:0:7} live" "output"
+    assert_contains "$OUT" "To go back anyway:  DEPLOY_REF=$A scripts/deploy.sh" "output"
+    assert_eq "$B" "$(head_of)" "HEAD"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B ok" "state"
+    assert_eq "" "$(cat "$DOCKER_LOG")" "no docker calls"
 }
 
-check_rebuild() { # path
-    setup "$1"
-    DEPLOY_REF="$B" deploy
-    assert_eq 0 "$RC" "$1 exit code"
-    assert_contains "$(cat "$DOCKER_LOG")" "compose up -d --build" "$1 docker log"
+case_rollback_head_mismatch() {
+    # Record says B failed, but A is what's checked out.
+    echo "$A $B pending" > "$WORK/.deploy-previous"
+    run_deploy --rollback
+    assert_eq 1 "$RC" "exit"
+    assert_contains "$OUT" "ERROR: nothing to roll back; no failed deploy left ${A:0:7} live" "output"
+    assert_eq "$A" "$(head_of)" "HEAD"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_eq "" "$(cat "$DOCKER_LOG")" "no docker calls"
 }
 
-t_rebuild_paths() {
-    local p
-    for p in storyvoice/app.py apache/site.conf Dockerfile docker-compose.yml; do
-        check_rebuild "$p"
-    done
+case_dirty_tree() {
+    echo hotfix > "$WORK/app.txt"
+    run_deploy
+    assert_eq 1 "$RC" "pulling deploy exit"
+    assert_contains "$OUT" "$MSG_DIRTY" "pulling deploy output"
+    assert_eq "$A" "$(head_of)" "HEAD after refusal"
+    assert_eq "" "$(cat "$DOCKER_LOG")" "no docker calls on refusal"
+    run_deploy --no-pull
+    assert_eq 0 "$RC" "--no-pull exit"
+    assert_eq "$A" "$(head_of)" "HEAD after --no-pull"
+    assert_eq hotfix "$(cat "$WORK/app.txt")" "edit kept"
+    assert_up_build "$(short "$A")"
 }
 
-t_src_only_no_rebuild() {
-    setup src/index.php
-    DEPLOY_REF="$B" deploy
-    assert_eq 0 "$RC" "exit code"
-    local log; log="$(cat "$DOCKER_LOG")"
-    assert_contains "$log" "compose up -d --remove-orphans" "docker log"
-    assert_not_contains "$log" "--build" "docker log"
+case_rollback_no_pull_dirty() {
+    git -C "$WORK" reset -q --hard "$B"
+    echo "$A $B pending" > "$WORK/.deploy-previous"
+    echo hotfix > "$WORK/app.txt"
+    run_deploy --rollback --no-pull
+    assert_eq 1 "$RC" "exit"
+    assert_contains "$OUT" "$MSG_DIRTY" "output"
+    assert_eq "$B" "$(head_of)" "HEAD (no checkout)"
+    assert_eq hotfix "$(cat "$WORK/app.txt")" "edit kept"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_eq "" "$(cat "$DOCKER_LOG")" "no docker calls"
 }
 
-echo "test-deploy.sh ($FLOCK_NOTE)"
-run_case "successful deploy writes '<before> <after> ok'"              t_success_writes_ok
-run_case "no-op deploy leaves .deploy-previous untouched"              t_noop_leaves_record
-run_case "failed health check leaves pending, exits 1"                 t_failed_health_pending
-run_case "rollback after failure checks out <from>; second refuses"    t_rollback_after_failure
-run_case "rollback refuses when state is ok"                           t_rollback_refuses_when_ok
-run_case "rollback refuses when HEAD isn't <to>"                       t_rollback_refuses_head_not_to
-run_case "edited tracked file blocks a pulling deploy"                 t_dirty_blocks_pull
-run_case "edited tracked file allowed with --no-pull"                  t_dirty_allowed_no_pull
-run_case "storyvoice/ apache/ Dockerfile docker-compose.yml rebuild"   t_rebuild_paths
-run_case "src/-only change does not rebuild"                           t_src_only_no_rebuild
+case_port_fail() {
+    run_deploy FAKE_PORT_FAIL=1
+    assert_eq 1 "$RC" "exit"
+    assert_contains "$OUT" "ERROR: health check http://localhost:/ failed" "output"
+    assert_contains "$DOCKER_LOG" "docker compose logs --tail 50 web storyvoice" "logs call"
+    assert_contains "$OUT" "fake compose logs" "logs printed"
+    assert_contains "$OUT" "$MSG_ROLLBACK_HINT" "output"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+}
 
-if [ "$FAILS" -gt 0 ]; then
-    echo "$FAILS case(s) failed"
-    exit 1
-fi
-echo "all cases passed"
+case_up_fail() {
+    run_deploy FAKE_UP_FAIL=1
+    assert_eq 1 "$RC" "exit"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B pending" "state"
+    assert_not_contains "$DOCKER_LOG" "compose port" "no health check after failed up"
+}
+
+case_retry_after_fail() {
+    git -C "$WORK" reset -q --hard "$B"
+    echo "$A $B pending" > "$WORK/.deploy-previous"
+    run_deploy --no-pull
+    assert_eq 0 "$RC" "exit"
+    assert_up_build "$(short "$B")"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B ok" "state"
+}
+
+case_sv_unhealthy() {
+    run_deploy FAKE_SV_STATUS=unhealthy SV_HEALTH_TIMEOUT=0
+    assert_eq 0 "$RC" "exit"
+    assert_contains "$OUT" "WARNING: storyvoice is not healthy after 0s (status: unhealthy); deploy continues" "output"
+    assert_contains "$DOCKER_LOG" "docker compose logs --tail 30 storyvoice" "logs call"
+    assert_contains "$DOCKER_LOG" "docker inspect --format {{.State.Health.Status}} fakesvid" "inspect call"
+    assert_file_eq "$WORK/.deploy-previous" "$A $B ok" "state"
+}
+
+case_sv_healthy_no_warning() {
+    run_deploy SV_HEALTH_TIMEOUT=0
+    assert_eq 0 "$RC" "exit"
+    assert_not_contains "$OUT" "WARNING" "output"
+    assert_not_contains "$DOCKER_LOG" "logs" "no logs call"
+}
+
+run_case "successful deploy writes <before> <after> ok" case_deploy_ok
+run_case "no-op deploy leaves .deploy-previous untouched" case_noop_deploy
+run_case "failed health check leaves pending, exits 1" case_health_fail
+run_case "healthy web with no Storyvoice voices still fails deploy" case_empty_voices_pending
+run_case "--rollback after failure rolls back; second refuses" case_rollback_after_fail
+run_case "--rollback when state is ok refuses" case_rollback_when_ok
+run_case "--rollback when HEAD isn't <to> refuses" case_rollback_head_mismatch
+run_case "edited tracked file blocks pull; --no-pull allows" case_dirty_tree
+run_case "--rollback --no-pull with edits refuses, no checkout" case_rollback_no_pull_dirty
+run_case "compose port failure fails health check" case_port_fail
+run_case "compose up failure exits before health check" case_up_fail
+run_case "retry after failed deploy ends <A> <B> ok" case_retry_after_fail
+run_case "unhealthy storyvoice warns, deploy ok" case_sv_unhealthy
+run_case "healthy storyvoice prints no warning" case_sv_healthy_no_warning
+
+echo
+echo "$PASSED passed, $FAILED failed, $KNOWN known failures"
+[ "$FAILED" = 0 ]

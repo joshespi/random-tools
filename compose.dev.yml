@@ -1,0 +1,11 @@
+# Local dev only: serves ./src live instead of the copy baked into the image.
+# Not auto-loaded; use it with:
+#
+#   docker compose -f docker-compose.yml -f compose.dev.yml up -d
+#
+# and run `npm run watch` alongside, since the bind mount hides the image's
+# built app.css.
+services:
+  web:
+    volumes:
+      - ./src:/var/www/html

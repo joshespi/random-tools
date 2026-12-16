@@ -15,7 +15,7 @@ include 'includes/header.php';
                 <div class="relative">
                     <span class="absolute left-3 top-1/2 -translate-y-1/2 text-subtle text-sm font-mono">$</span>
                     <input id="bill" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"
-                           class="w-full field rounded-lg pl-7 pr-3 py-2 text-sm text-ink placeholder-subtle">
+                           class="input pl-7">
                 </div>
             </div>
 
@@ -25,7 +25,7 @@ include 'includes/header.php';
                 <div class="flex gap-2 mb-3">
                     <?php foreach ([15, 18, 20, 25] as $pct): ?>
                         <button type="button" data-pct="<?= $pct ?>"
-                                class="tip-btn flex-1 py-1.5 rounded-lg border border-edge-strong bg-chip text-sm font-mono text-ink-dim hover:border-accent-solid hover:text-accent-bright transition-colors">
+                                class="tip-btn chip-btn flex-1 py-1.5 rounded-lg text-sm font-mono">
                             <?= $pct ?>%
                         </button>
                     <?php endforeach; ?>
@@ -84,11 +84,11 @@ include 'includes/header.php';
         <!-- Round buttons -->
         <div class="flex gap-2">
             <button type="button" data-round="down"
-                    class="round-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
+                    class="round-btn toggle-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
                 <span class="round-label">Round down to whole $</span>
             </button>
             <button type="button" data-round="up"
-                    class="round-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
+                    class="round-btn toggle-btn flex-1 py-2.5 rounded-xl border border-edge text-sm text-muted hover:text-ink-soft hover:border-edge-hover transition-colors font-mono bg-panel">
                 <span class="round-label">Round up to whole $</span>
             </button>
         </div>
@@ -110,9 +110,6 @@ const perPersonTotalEl = document.getElementById('perPersonTotal');
 const perPersonBreakEl = document.getElementById('perPersonBreak');
 const tipButtons       = document.querySelectorAll('.tip-btn');
 const roundButtons     = document.querySelectorAll('.round-btn');
-
-const TIP_ACTIVE_CLASSES   = ['border-accent-solid', 'text-accent-bright'];
-const TIP_INACTIVE_CLASSES = ['border-edge-strong', 'text-ink-dim'];
 
 function fmt(n) {
     return '$' + n.toFixed(2);
@@ -168,19 +165,18 @@ function render() {
     });
     splitSliderEl.setAttribute('aria-valuetext', split + (split === 1 ? ' person' : ' people'));
 
-    if (roundMode && bill > 0 && !rounded) roundMode = null; // rounding down would cut into the bill
-    setActiveButton(roundButtons, btn => rounded && btn.dataset.round === roundMode,
-        TIP_ACTIVE_CLASSES, ['border-edge', 'text-muted']);
+    // roundMode is kept when it can't apply (e.g. rounding down would cut into the bill); results render unrounded.
+    setActiveButton(roundButtons, btn => rounded && btn.dataset.round === roundMode);
 }
 
 function clearTipActive() {
-    setActiveButton(tipButtons, () => false, TIP_ACTIVE_CLASSES, TIP_INACTIVE_CLASSES);
+    setActiveButton(tipButtons, () => false);
 }
 
 function setTip(pct) {
     tipInputEl.value  = pct;
     tipSliderEl.value = pct;
-    setActiveButton(tipButtons, btn => Number(btn.dataset.pct) === pct, TIP_ACTIVE_CLASSES, TIP_INACTIVE_CLASSES);
+    setActiveButton(tipButtons, btn => Number(btn.dataset.pct) === pct);
     render();
 }
 

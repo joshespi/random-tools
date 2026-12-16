@@ -9,12 +9,12 @@
 # docs/deploy-runner.md. A DEPLOY_REF or --rollback leaves the checkout on a
 # detached HEAD, which is expected.
 #
-# Order: pick the code, stamp src/VERSION with the short commit hash (the
-# footer, CSS cache-buster and service worker read it, so clients update on
-# every deploy), rebuild the image only when Docker files changed, then
-# (re)start the web container and check it answers on its published port.
+# Order: pick the code, rebuild the images (layer-cached) with the short
+# commit hash baked in as the app version (the footer, CSS cache-buster and
+# service worker read it, so clients update on every deploy), then (re)start
+# the stack and check web answers on its published port.
 #
-# Usage: scripts/deploy.sh [--no-pull] [--rebuild] [--rollback]
+# Usage: scripts/deploy.sh [--no-pull] [--rollback]
 #
 # Everything is inside main() so bash parses it up front: the git checkout
 # below can rewrite this very script mid-run, and bash otherwise reads scripts
@@ -32,22 +32,21 @@ if ! flock -w 600 9; then
 fi
 
 main() {
-    local pull=1 force_build=0 rollback=0
+    local pull=1 rollback=0
     for arg in "$@"; do
         case "$arg" in
             --no-pull) pull=0 ;;
-            --rebuild) force_build=1 ;;
             --rollback) rollback=1 ;;
-            *) echo "Usage: $0 [--no-pull] [--rebuild] [--rollback]" >&2; exit 2 ;;
+            *) echo "Usage: $0 [--no-pull] [--rollback]" >&2; exit 2 ;;
         esac
     done
 
     # --- 1. Pick the code -----------------------------------------------------
     # Refuse to deploy over hand-edits to tracked files; a checkout would either
-    # fail halfway or silently keep a stale hotfix. Untracked files (src/VERSION,
-    # the lock, .deploy-previous) are fine. --no-pull moves no code, so edits
-    # are allowed there.
-    if [ "$pull" = 1 ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    # fail halfway or silently keep a stale hotfix. Untracked files (the lock,
+    # .deploy-previous) are fine. --no-pull moves no code, so edits
+    # are allowed there, unless --rollback is about to check out another commit.
+    if { [ "$pull" = 1 ] || [ "$rollback" = 1 ]; } && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
         echo "ERROR: tracked files were edited on this server — commit or discard them first:" >&2
         git status --short --untracked-files=no >&2
         exit 1
@@ -101,35 +100,21 @@ main() {
         recorded=1
     fi
 
-    # The stamp drives the footer, CSS cache-buster and service worker cache.
-    echo "==> stamp version"
-    git rev-parse --short HEAD > src/VERSION
-
-    # Paths whose change means the image or service definitions need rebuilding.
-    local rebuild=$force_build
-    if [ "$before" != "$after" ] \
-        && ! git diff --quiet "$before" "$after" -- Dockerfile docker-compose.yml storyvoice apache; then
-        echo "==> Docker files changed since ${before:0:7}"
-        rebuild=1
-    fi
-
     # --- 2. Containers --------------------------------------------------------
-    # src/ is bind-mounted, so unchanged images need no rebuild. Changes under
-    # storyvoice/ or apache/ are baked into images, so they count as Docker files.
-    if [ "$rebuild" = 1 ]; then
-        echo "==> docker compose up -d --build"
-        BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker compose up -d --build --remove-orphans
-    else
-        echo "==> docker compose up -d"
-        docker compose up -d --remove-orphans
-    fi
+    # src/ and the built CSS are baked into the web image, so every deploy
+    # (rollback included) rebuilds; unchanged layers come from the cache. The
+    # short hash goes in as the VERSION build arg (see docker-compose.yml).
+    echo "==> docker compose up -d --build"
+    APP_VERSION="$(git rev-parse --short HEAD)" BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
+        docker compose up -d --build --remove-orphans
 
     # --- 3. Smoke test --------------------------------------------------------
     # The host port is whatever compose published for web:80, so ask it.
     # Storyvoice is checked through web's proxy, so this also covers the Apache
     # proxy config; it must answer with at least one voice.
     local hostport url sv_url failed tries=0 healthy=0
-    hostport="$(docker compose port web 80)"
+    # No "|| true" would let set -e exit before the logs and rollback hint print.
+    hostport="$(docker compose port web 80 || true)"
     url="http://localhost:${hostport##*:}/"
     sv_url="${url}storyvoice/api/status"
     failed=$url
@@ -149,6 +134,34 @@ main() {
     if [ "$healthy" = 1 ]; then
         if [ "$recorded" = 1 ]; then
             echo "$before $after ok" > .deploy-previous
+        elif [ "$rollback" = 0 ] && [ -s .deploy-previous ]; then
+            # A retry of a deploy that failed after its checkout (HEAD already at
+            # <to>) changes no code, but it is now healthy: mark it ok so a later
+            # --rollback doesn't undo a good deploy.
+            local prev_from prev_to prev_state
+            read -r prev_from prev_to prev_state < .deploy-previous || true
+            if [ "$prev_to" = "$after" ] && [ "$prev_state" = pending ]; then
+                echo "$prev_from $prev_to ok" > .deploy-previous
+            fi
+        fi
+        # Storyvoice's own HEALTHCHECK is advisory: web already passed, so an
+        # unhealthy storyvoice only warns and never fails or rolls back the
+        # deploy. First boot after a rebuild can be slow, hence the wait.
+        local sv_timeout="${SV_HEALTH_TIMEOUT:-120}" sv_waited=0 sv_status="" sv_id
+        sv_id="$(docker compose ps -q storyvoice || true)"
+        while :; do
+            sv_status=""
+            if [ -n "$sv_id" ]; then
+                sv_status="$(docker inspect --format '{{.State.Health.Status}}' "$sv_id" 2>/dev/null || true)"
+            fi
+            [ "$sv_status" = healthy ] && break
+            [ "$sv_waited" -ge "$sv_timeout" ] && break
+            sleep 3
+            sv_waited=$((sv_waited + 3))
+        done
+        if [ "$sv_status" != healthy ]; then
+            echo "WARNING: storyvoice is not healthy after ${sv_timeout}s (status: ${sv_status:-unknown}); deploy continues" >&2
+            docker compose logs --tail 30 storyvoice >&2 || true
         fi
         echo "Deployed $(git rev-parse --short HEAD)."
     else
