@@ -65,13 +65,24 @@ include 'includes/header.php';
                 <input id="pause" type="range" min="0" max="2" step="0.1" value="0.3" class="w-full">
             </div>
 
-            <p class="text-xs text-subtle">Your text is sent to the server to be narrated. Generated MP3s are deleted after <span id="ttlText">24 hours</span>.</p>
+            <p class="text-xs text-subtle">Read aloud stays on this device. Generate narration sends your text to the server; MP3s are deleted after <span id="ttlText">24 hours</span>.</p>
 
             <div class="space-y-2">
                 <button type="button" id="generateBtn" disabled class="w-full py-3 btn-cta text-lg">Generate narration</button>
                 <button type="button" id="previewBtn" disabled class="w-full py-2 btn-secondary text-sm text-ink-dim disabled:opacity-50 disabled:cursor-not-allowed">Try the opening first</button>
                 <p class="text-xs text-subtle text-center">Preview reads the first ~<?= $previewChars ?> characters.</p>
             </div>
+
+            <div id="readAloudBox" class="hidden space-y-2">
+                <label for="deviceVoice" class="block text-sm text-muted">Read aloud on this device</label>
+                <select id="deviceVoice" class="<?= $field ?>" aria-label="Device voice"></select>
+                <button type="button" id="readBtn" disabled class="w-full py-2 btn-secondary text-sm text-ink-dim disabled:opacity-50 disabled:cursor-not-allowed">Read aloud</button>
+                <div id="readControls" class="hidden flex gap-2">
+                    <button type="button" id="pauseReadBtn" class="flex-1 py-2 btn-secondary text-sm text-ink-dim">Pause</button>
+                    <button type="button" id="stopReadBtn" class="flex-1 py-2 btn-secondary text-sm text-ink-dim">Stop</button>
+                </div>
+            </div>
+            <p id="readAloudNone" class="hidden text-xs text-subtle">Read aloud isn't available in this browser.</p>
 
             <div id="statusBox" role="status" class="hidden flex items-center justify-between gap-3 rounded-lg border border-edge-strong bg-sunken px-3 py-2">
                 <span id="status" class="text-sm text-ink-soft"></span>
@@ -82,6 +93,10 @@ include 'includes/header.php';
         <div class="panel overflow-hidden">
             <div class="panel-head">Listening room</div>
             <div class="p-4 space-y-3">
+                <div id="nowReadingBox" class="hidden">
+                    <div class="text-xs text-subtle">Now reading · <span id="nowCount"></span></div>
+                    <p id="nowReading" aria-live="off" class="text-sm text-ink mt-1"></p>
+                </div>
                 <div>
                     <div id="audioTitle" class="text-sm text-ink">Nothing generated yet</div>
                     <div id="audioSub" class="text-xs text-subtle mt-0.5">Your narration will appear here.</div>
@@ -93,6 +108,7 @@ include 'includes/header.php';
     </div>
 </div>
 
+<script src="/assets/readaloud-core.js?v=<?= htmlspecialchars($appVersion) ?>"></script>
 <script>
 const API = '/storyvoice/api';
 const DRAFT_KEY = 'storyvoice-draft';
@@ -100,6 +116,8 @@ const MAX_TITLE = <?= $maxTitle ?>, PREVIEW_CHARS = <?= $previewChars ?>, MAX_IM
 const SAMPLE = 'The last light in the valley belonged to a house that nobody remembered building.\n\nMara stopped at the gate. In her pocket, the brass key had begun to warm. Somewhere beyond the dark windows, a piano played three uncertain notes, then waited.\n\nShe had walked this road a hundred times. Tonight, for the first time, it seemed to be waiting for her.';
 const $ = id => document.getElementById(id);
 
+const hasSpeech = 'speechSynthesis' in window;
+let deviceVoices = [], reading = null, readRun = 0;
 let voices = [], maxChars = 20000, ttlHours = 24, job = null, poll = null, working = false, pollFails = 0, draftTimer = null;
 
 // Code points, not UTF-16 units, to match the server's SV_MAX_CHARS check.
@@ -119,9 +137,11 @@ async function api(path, body) {
 
 function updateControls() {
     const text = $('story').value;
-    const ok = !working && voices.length > 0 && text.trim().length > 0;
+    const hasText = text.trim().length > 0;
+    const ok = !working && voices.length > 0 && hasText;
     $('generateBtn').disabled = !ok || charCount(text) > maxChars;
     $('previewBtn').disabled = !ok;
+    $('readBtn').disabled = !hasText || !$('deviceVoice').value;
 }
 
 function updateStory() {
@@ -270,6 +290,129 @@ $('cancelBtn').onclick = async () => {
     try { await api('/cancel', { id: job }); $('status').textContent = 'Cancelling…'; }
     catch (e) { showToast(e.message, 'error'); }
 };
+
+const voiceKey = v => v.voiceURI || v.name;
+
+function fillDeviceVoices(settled = false) {
+    deviceVoices = hasSpeech ? localVoices(speechSynthesis.getVoices()) : [];
+    const sel = $('deviceVoice');
+    const keep = sel.value;
+    sel.replaceChildren(...deviceVoices.map(v => new Option(`${v.name} (${v.lang})`, voiceKey(v))));
+    const fallback = defaultVoice(deviceVoices, navigator.language);
+    sel.value = deviceVoices.some(v => voiceKey(v) === keep) ? keep : (fallback ? voiceKey(fallback) : '');
+    const available = deviceVoices.length > 0;
+    $('readAloudBox').classList.toggle('hidden', !available);
+    // getVoices() is often empty at first, so only claim "unavailable" once voices have had a chance to load.
+    $('readAloudNone').classList.toggle('hidden', available || (hasSpeech && !settled));
+    updateControls();
+}
+
+function setReadingUI(on) {
+    $('readBtn').classList.toggle('hidden', on);
+    $('readControls').classList.toggle('hidden', !on);
+    $('pauseReadBtn').textContent = 'Pause';
+    $('deviceVoice').disabled = on;
+    if (!on) $('nowReadingBox').classList.add('hidden');
+}
+
+function showNowReading() {
+    const { sentences, items, i } = reading;
+    const n = items[i].sentence;
+    $('nowReading').textContent = sentences[n].text;
+    $('nowCount').textContent = `Sentence ${n + 1} of ${sentences.length}`;
+    $('nowReadingBox').classList.remove('hidden');
+}
+
+function stopReading() {
+    readRun++;
+    if (reading) clearTimeout(reading.timer);
+    reading = null;
+    if (hasSpeech) {
+        speechSynthesis.cancel();
+        speechSynthesis.resume(); // Chrome stays paused after cancel(), which would mute the next run.
+    }
+    setReadingUI(false);
+}
+
+function speakItem(run) {
+    const item = reading.items[reading.i];
+    const u = new SpeechSynthesisUtterance(item.text);
+    u.voice = reading.voice;
+    u.lang = reading.voice.lang;
+    u.rate = Number($('speed').value);
+    u.onend = () => { if (run === readRun) nextItem(run); };
+    u.onerror = e => {
+        // Pausing can surface as interrupted/canceled; outside interruptions stop the run instead of stalling it.
+        if (run !== readRun || (reading.paused && (e.error === 'canceled' || e.error === 'interrupted'))) return;
+        stopReading();
+        showToast(`Read aloud stopped (${e.error}).`, 'error');
+    };
+    showNowReading();
+    speechSynthesis.speak(u);
+}
+
+function nextItem(run) {
+    const item = reading.items[reading.i++];
+    if (reading.i >= reading.items.length) { stopReading(); return; }
+    const gap = item.isSentenceEnd ? Number($('pause').value) * 1000 : 0;
+    // Pause landed as the piece ended: park the gap so Resume continues from here.
+    if (reading.paused) Object.assign(reading, { inGap: true, gapLeft: gap });
+    else if (gap > 0) waitGap(run, gap);
+    else speakItem(run);
+}
+
+function waitGap(run, ms) {
+    clearTimeout(reading.timer);
+    reading.inGap = true;
+    reading.gapEnds = Date.now() + ms;
+    reading.timer = setTimeout(() => {
+        if (run !== readRun) return;
+        reading.inGap = false;
+        reading.timer = null;
+        speakItem(run);
+    }, ms);
+}
+
+function startReading() {
+    stopReading();
+    const voice = deviceVoices.find(v => voiceKey(v) === $('deviceVoice').value);
+    const sentences = splitSentences($('story').value);
+    const items = chunkLong(sentences);
+    if (!voice) return;
+    if (!items.length) { showToast('There is nothing to read aloud.'); return; }
+    reading = { sentences, items, i: 0, voice, timer: null, inGap: false, gapEnds: 0, gapLeft: 0, paused: false };
+    setReadingUI(true);
+    // Called straight from the click: Safari only allows speech started by a user action.
+    speakItem(readRun);
+}
+
+function togglePause() {
+    if (!reading) return;
+    reading.paused = !reading.paused;
+    $('pauseReadBtn').textContent = reading.paused ? 'Resume' : 'Pause';
+    if (reading.paused) {
+        if (reading.inGap) {
+            clearTimeout(reading.timer);
+            reading.timer = null;
+            reading.gapLeft = Math.max(0, reading.gapEnds - Date.now());
+        } else speechSynthesis.pause();
+    } else {
+        speechSynthesis.resume();
+        if (reading.inGap) waitGap(readRun, reading.gapLeft);
+    }
+}
+
+$('readBtn').onclick = startReading;
+$('pauseReadBtn').onclick = togglePause;
+$('stopReadBtn').onclick = stopReading;
+$('deviceVoice').addEventListener('change', updateControls);
+addEventListener('pagehide', stopReading);
+
+if (hasSpeech) {
+    speechSynthesis.addEventListener('voiceschanged', () => fillDeviceVoices(true));
+    setTimeout(() => fillDeviceVoices(true), 1500);
+}
+fillDeviceVoices();
 
 const draft = loadJSON(DRAFT_KEY, d => d && typeof d === 'object', () => null);
 if (draft) {

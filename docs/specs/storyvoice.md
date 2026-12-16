@@ -1,10 +1,10 @@
 # Storyvoice spec
 
-Source of truth for what `src/storyvoice.php`, `storyvoice/server.mjs` and `storyvoice/kokoro_tts.py` do. If the code and this file disagree, fix one of them.
+Source of truth for what `src/storyvoice.php`, `src/assets/readaloud-core.js`, `storyvoice/server.mjs` and `storyvoice/kokoro_tts.py` do. If the code and this file disagree, fix one of them.
 
 ## Overview
 
-Storyvoice turns pasted text into an MP3 narration. It is the one tool that sends data to the server. The page runs in the browser; the narration runs in a separate "sidecar" container (a helper service next to the web container) written in Node. The sidecar starts a text-to-speech engine and pipes its audio into `ffmpeg`, which encodes MP3.
+Storyvoice has two modes. **Read aloud** speaks the text right away with the device's own voices (the browser's Web Speech API) and sends nothing anywhere. **Generate narration** turns the text into an MP3; it is the one feature in this repo that sends data to the server. The page runs in the browser; the narration runs in a separate "sidecar" container (a helper service next to the web container) written in Node. The sidecar starts a text-to-speech engine and pipes its audio into `ffmpeg`, which encodes MP3.
 
 The sidecar is not reachable from outside. Apache in the web container proxies two paths to it: `/storyvoice/api/` and `/storyvoice/audio/` (`apache/storyvoice-proxy.conf`).
 
@@ -68,6 +68,21 @@ The server lists a voice only if its model files exist in the image. Order is fi
 - "Cancel" sends `POST /api/cancel`. The status text becomes "Cancelling..." until the next poll shows `cancelled`.
 - Only one job runs at a time. If someone else is narrating, the start request fails with 409 and the page shows the message in a toast. The user retries by pressing the button again; there is no automatic retry or queue. On load, if `/api/status` says `busy`, the page shows the same message as a toast.
 - Loading `/api/status` is retried up to 4 more times (1, 2, 4, 8 s) on network errors and 5xx responses, because the sidecar can be briefly down during a deploy.
+
+### Read aloud (device voices)
+
+Runs entirely in the browser through `window.speechSynthesis`. No request to the sidecar, no job slot, no rate limit, no character limit, and it works when the sidecar is down.
+
+- **Voices:** only voices with `localService === true` are listed in the "Read aloud on this device" select as "Name (lang)", English first, then by name. Cloud voices (for example Chrome's "Google US English" or Edge's "Online (Natural)" voices) are left out on purpose, because they send the text to Google or Microsoft. The default is the browser's default voice if it is English; else, if the browser's language is English, a voice with exactly that language (for example `en-US`); else the first English voice; else the browser's default voice; else the first. (Alphabetical order alone would pick a macOS novelty voice such as "Albert".) The user's pick is kept when the list refreshes.
+- **Loading voices:** browsers often return no voices at first. The list is filled on load, on `voiceschanged`, and again 1.5 s after load. If there are still no device voices (or no `speechSynthesis` at all), the block stays hidden and the page shows "Read aloud isn't available in this browser."
+- **Enabled when** the text is not blank and a device voice is selected. It does not depend on a running narration, the server's voices, or the character limit.
+- **Snapshot:** the text is read as it was when "Read aloud" was pressed. Editing during reading changes nothing until the next start. If the text has nothing speakable (for example only `...`), the page shows "There is nothing to read aloud." as a toast.
+- **Sentences:** the text is split with the same rules as Kokoro (see "Pause per engine"), then any piece over 220 characters is cut at the last `, ` `; ` or `: ` before the limit, else the last space, else at 220. Each piece is its own utterance (this also avoids Chrome stopping long utterances after about 15 seconds).
+- **Settings:** Reading pace sets `utterance.rate` 1:1, read when each piece starts, so a change applies to the next piece. Pause between sentences is silence after each real sentence end, not after the extra cuts in a long sentence.
+- **Controls:** while reading, "Read aloud" is replaced by "Pause"/"Resume" and "Stop", and the voice select is locked. Pausing during the silence between sentences holds the remaining silence; Resume waits out the rest. Pausing just as a piece ends holds before the next piece. If the browser reports a speech error other than one caused by Stop or Pause, reading stops and the page shows "Read aloud stopped (error)." as a toast. Stop (or leaving the page, or reaching the end) cancels speech and resets the controls.
+- **Now reading:** the "Listening room" panel shows the current sentence and "Sentence N of M". It is `aria-live="off"` so screen readers don't talk over the speech.
+- **Browser quirks handled:** the first sentence is spoken straight from the click (Safari only allows speech started by a user action); `speechSynthesis.cancel()` runs before each start, and `resume()` after each stop (Chrome otherwise stays paused and the next run is silent); every callback checks a run counter so a cancelled utterance's `onend` can't start the next sentence.
+- Voice quality and the voice list depend on the device and browser.
 
 ### Pause per engine
 
@@ -258,16 +273,17 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 ### Privacy
 
 - The text, title, voice and settings are sent to the server only when the user starts a narration. Drafts stay in the browser.
+- Read aloud never sends the text anywhere. Only device voices are offered, because cloud browser voices would send it to Google or Microsoft.
 - The server keeps the text in memory only while the job runs. It does not store text on disk and the code does not log it. The engine's and encoder's error output is discarded, not logged or shown, because it can echo the text.
 - MP3s are deleted after `SV_AUDIO_TTL_HOURS`. Job records and rate-limit counters are in memory only; failed and cancelled job records are also dropped after `SV_AUDIO_TTL_HOURS`.
-- The page tells users: "Your text is sent to the server to be narrated. Generated MP3s are deleted after N hours."
+- The page tells users: "Read aloud stays on this device. Generate narration sends your text to the server; MP3s are deleted after N hours."
 - Nothing else is kept. Whether these are commitments is an open question.
 
 ## Out of scope
 
 - Accounts, sign-in, and a persistent library of narrations.
 - Non-English voices.
-- Streaming playback (the MP3 plays only after the job is `ready`).
+- Streaming playback of server voices (the MP3 plays only after the job is `ready`; live listening uses device voices instead).
 - Queueing jobs, or running more than one at a time.
 - Saving settings or voice choice between visits.
 
