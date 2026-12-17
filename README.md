@@ -33,7 +33,7 @@ PHP edits then reflect immediately.
 
 ## Deploy
 
-CI checks every PR and push. A deploy runs automatically when the checks pass and either a `v*` tag is pushed on main or a PR labelled `deploy` is merged to main. Runner and server setup: [docs/deploy-runner.md](docs/deploy-runner.md).
+CI checks every PR and push; it does not deploy. To deploy, push a `v*` tag whose commit is on main: a systemd timer on the server picks it up within a couple of minutes. Details: [docs/deploy.md](docs/deploy.md).
 
 To deploy by hand, on the server, from the repo:
 

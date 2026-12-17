@@ -83,15 +83,9 @@ def main():
     import onnxruntime as ort
     from kokoro_onnx import Kokoro
 
-    # onnxruntime sizes its thread pool from the host's core count, not the
-    # container's CPU quota. On a 2-CPU quota that oversubscribes and runs
-    # about 6x slower, so match the quota: docker-compose passes its cpus limit
-    # as SV_CPUS (may be fractional, rounded down here); else OMP_NUM_THREADS.
-    options = ort.SessionOptions()
-    cpus = os.environ.get("SV_CPUS") or os.environ.get("OMP_NUM_THREADS") or 2
-    options.intra_op_num_threads = max(1, int(float(cpus)))
-    options.inter_op_num_threads = 1
-    session = ort.InferenceSession(args.model, options, providers=["CPUExecutionProvider"])
+    from onnx_threads import session_options
+
+    session = ort.InferenceSession(args.model, session_options(), providers=["CPUExecutionProvider"])
     kokoro = Kokoro.from_session(session, args.voices)
 
     if raw:

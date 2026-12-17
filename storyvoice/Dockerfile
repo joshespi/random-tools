@@ -7,14 +7,17 @@ ENV NODE_ENV=production \
     PYTHON_BIN=/opt/tts/bin/python \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8 \
-    OMP_NUM_THREADS=2
+    OMP_NUM_THREADS=2 \
+    SV_PIPER_WORKER=1
 
+# piper_worker.py mirrors piper-tts 1.8.0 internals (PiperVoice.load, the
+# CLI's line splitting and sentence silence): recheck it when bumping the pin.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg ca-certificates \
     && python3 -m venv /opt/tts \
     && /opt/tts/bin/pip install --no-cache-dir piper-tts==1.8.0 kokoro-onnx==0.6.1 soundfile==0.14.0 \
     && /opt/tts/bin/python -m piper --help > /dev/null \
-    && /opt/tts/bin/python -c "import kokoro_onnx, soundfile" \
+    && /opt/tts/bin/python -c "import kokoro_onnx, soundfile; from piper import PiperVoice, SynthesisConfig" \
     && ffmpeg -version > /dev/null \
     && rm -rf /var/lib/apt/lists/*
 
@@ -37,7 +40,7 @@ ADD --chown=node:node --checksum=sha256:bca610b8308e8d99f32e6fe4197e7ec01679264e
 # Voice licence attribution.
 COPY --chown=node:node voices/alan-MODEL_CARD.md voices/lessac-MODEL_CARD.md voices/kokoro-MODEL_CARD.md /app/voices/
 
-COPY --chown=node:node server.mjs kokoro_tts.py ./
+COPY --chown=node:node server.mjs kokoro_tts.py piper_worker.py onnx_threads.py ./
 RUN mkdir -p /app/audio && chown node:node /app/audio
 USER node
 EXPOSE 43188

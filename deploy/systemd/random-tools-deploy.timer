@@ -1,6 +1,6 @@
 # Polls for new v* tags every 2 minutes (git fetch, no webhook). Install next
 # to random-tools-deploy.service, then: systemctl enable --now
-# random-tools-deploy.timer. See docs/deploy-runner.md, "Server-pull deploys".
+# random-tools-deploy.timer. See docs/deploy.md.
 [Unit]
 Description=Poll for random-tools v* tags every 2 minutes
 

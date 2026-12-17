@@ -28,6 +28,8 @@ const MAX_JOBS_KEPT = 100; // floor; the real cap also covers every job the glob
 const KILL_GRACE_MS = 5000; // SIGTERM first, then SIGKILL if piper/ffmpeg hasn't exited
 const FINISHED = new Set(['ready', 'error', 'cancelled']); // job.state values other than 'running'
 const FAILED = 'Could not create the audio. Please try again.';
+const WORKER_DEATHS = 3; // crashes (not our own stops) before Piper goes back to one process per job
+const FRAME_FAILED = 0xFFFFFFFF; // piper_worker.py's job-failed frame length; 0 ends a job
 
 const KOKORO_MODEL = 'kokoro-v1.0.onnx';
 const KOKORO_VOICES = 'voices-v1.0.bin';
@@ -99,14 +101,77 @@ function sameOrigin(req) {
   return !!expected && originHost === expected;
 }
 
+// Returns a function to feed piper_worker.py's stdout to, chunk by chunk. Each frame is a 4-byte
+// big-endian length and that much PCM; onAudio(pcm) gets each one. A zero length ends the job and
+// FRAME_FAILED fails it: onDone(ok) is called once and anything after it is ignored.
+export function frameReader({onAudio, onDone}) {
+  let buffered = Buffer.alloc(0);
+  let done = false;
+  return chunk => {
+    if (done) return;
+    buffered = buffered.length ? Buffer.concat([buffered, chunk]) : chunk;
+    while (buffered.length >= 4) {
+      const size = buffered.readUInt32BE(0);
+      if (size === 0 || size === FRAME_FAILED) {
+        done = true;
+        buffered = Buffer.alloc(0);
+        return onDone(size === 0);
+      }
+      if (buffered.length < 4 + size) return;
+      onAudio(buffered.subarray(4, 4 + size));
+      buffered = buffered.subarray(4 + size);
+    }
+  };
+}
+
+// Keeps one piper_worker.py running with the given Piper models loaded. get() returns it, or null
+// when there is none to use. A worker we stopped (cancel, timeout, a failed encoder) is replaced at
+// once; one that dies by itself is replaced too, until it has died WORKER_DEATHS times.
+function piperWorker(command, models) {
+  let child = null;
+  let deaths = 0;
+  let closed = false;
+  const start = () => {
+    const worker = spawn(command, [path.join(root, 'piper_worker.py'), ...models], {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
+    child = worker;
+    worker.stdin.on('error', () => {});
+    worker.stdout.on('error', () => {});
+    let gone = false;
+    const exited = () => {
+      if (gone) return;
+      gone = true;
+      if (child === worker) child = null;
+      // stop() sets killed; anything else is a crash.
+      if (!worker.killed && ++deaths >= WORKER_DEATHS) {
+        console.error('storyvoice: the Piper worker keeps dying; narrating with one Piper process per job.');
+      }
+      if (!closed && deaths < WORKER_DEATHS) start();
+    };
+    // A failed spawn may report only through error.
+    worker.on('error', () => { if (worker.pid === undefined) exited(); });
+    worker.on('close', exited);
+  };
+  start();
+  return {
+    get: () => (child && !child.killed ? child : null),
+    close() {
+      closed = true;
+      stop(child);
+    },
+  };
+}
+
 // Pipes the narrator's raw audio into ffmpeg. Rejects if either exits non-zero, on
-// cancel, or on a 20-minute timeout; when one fails the other is stopped too.
+// cancel, or on a 20-minute timeout; when one fails the other is stopped too. The
+// narrator is a process spawned for this job ({command, args}, given input on stdin)
+// or the running Piper worker ({worker, request}), which is left running afterwards
+// unless the job is stopped part-way.
 function run(job, narrator, ffmpeg, input) {
   return new Promise((resolve, reject) => {
     const steps = [narrator, ffmpeg].map(step => ({...step, code: null, done: false}));
     const [speak, encode] = steps;
     // Engines can echo the input text on stderr.
-    speak.child = spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
+    speak.child = speak.worker || spawn(speak.command, speak.args, {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
     encode.child = spawn(encode.command, encode.args, {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
     job.children = steps.map(step => step.child);
     let timedOut = false;
@@ -121,6 +186,9 @@ function run(job, narrator, ffmpeg, input) {
       step.done = true;
       step.code = code;
       job.children = job.children.filter(child => child !== step.child);
+      step.release?.();
+      // As a narrator's closing pipe would: ffmpeg blocked reading stdin ignores SIGTERM until EOF.
+      if (step === speak && speak.worker) encode.child.stdin.end();
       // A dead encoder can block the narrator; a dead narrator can leave a partial MP3.
       if (code !== 0) stopRest();
       if (!steps.every(s => s.done)) return;
@@ -130,12 +198,13 @@ function run(job, narrator, ffmpeg, input) {
       else if (steps.every(s => s.code === 0)) resolve();
       else {
         for (const s of steps) {
-          if (s.code !== 0) console.error(`storyvoice job ${job.id}: ${path.basename(s.command)} exited ${s.code}`);
+          if (s.code !== 0) console.error(`storyvoice job ${job.id}: ${s.worker ? 'piper worker' : path.basename(s.command)} exited ${s.code}`);
         }
         reject(new Error(FAILED));
       }
     };
     for (const step of steps) {
+      if (step.worker) continue;
       step.child.stdin?.on('error', () => {}); // EPIPE if the child dies first; its exit code reports it
       step.child.stdout?.on('error', () => {});
       step.child.on('error', e => {
@@ -144,8 +213,38 @@ function run(job, narrator, ffmpeg, input) {
       });
       step.child.on('close', code => finish(step, code));
     }
-    speak.child.stdout?.pipe(encode.child.stdin);
-    speak.child.stdin.end(input);
+    if (!speak.worker) {
+      speak.child.stdout?.pipe(encode.child.stdin);
+      speak.child.stdin.end(input);
+      return;
+    }
+
+    // The worker outlives the job, so its listeners come off when the narration ends. Its stdout
+    // pauses while ffmpeg catches up; dropping the listener and resuming discards anything left.
+    const {stdout} = speak.worker;
+    const read = frameReader({
+      onAudio: pcm => {
+        if (encode.child.stdin.write(pcm)) return;
+        stdout.pause();
+        encode.child.stdin.once('drain', () => stdout.resume());
+      },
+      onDone: ok => finish(speak, ok ? 0 : 1),
+    });
+    // The worker exiting mid-job is a failure even with code 0: the narration is cut short.
+    const died = code => finish(speak, code === 0 ? 1 : code);
+    const detach = () => {
+      stdout.off('data', read);
+      stdout.resume();
+    };
+    speak.release = () => {
+      detach();
+      speak.worker.off('close', died);
+    };
+    // A dead encoder must not leave the worker paused, or it could never close.
+    encode.release = detach;
+    stdout.on('data', read);
+    speak.worker.on('close', died);
+    speak.worker.stdin.write(JSON.stringify(speak.request) + '\n');
   });
 }
 
@@ -220,6 +319,12 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
 
   const jobs = new Map();
   let active = null;
+  // Opt-in (the image sets SV_PIPER_WORKER=1): a warm Piper process instead of one per job.
+  const piperModel = voice => path.join(voicesDir, voice.id + '.onnx');
+  const piperModels = installedVoices.filter(voice => voice.engine === 'piper').map(piperModel);
+  const piper = process.env.SV_PIPER_WORKER === '1' && piperModels.length
+    ? piperWorker(process.env.PYTHON_BIN || 'python3', piperModels)
+    : null;
 
   // In-memory rolling-hour rate limits (reset on restart): start times per client IP, plus '*' for everyone.
   const starts = new Map();
@@ -277,6 +382,7 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
     const partial = mp3 + '.part';
     try {
       job.phase = 'Speaking your story';
+      const worker = voice.engine === 'piper' ? piper?.get() : null;
       const args = voice.engine === 'kokoro'
         ? [
           path.join(root, 'kokoro_tts.py'),
@@ -290,12 +396,16 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
         ]
         : [
           '-m', 'piper',
-          '--model', path.join(voicesDir, voice.id + '.onnx'),
+          '--model', piperModel(voice),
           '--output-raw',
           '--length_scale', String(1 / speed),
           '--sentence_silence', String(pause),
         ];
-      await run(job, {
+      // Same text and settings either way; the worker matches `piper --output-raw` (see piper_worker.py).
+      await run(job, worker ? {
+        worker,
+        request: {model: piperModel(voice), length_scale: 1 / speed, sentence_silence: pause, text: text.toWellFormed() + '\n'},
+      } : {
         command: process.env.PYTHON_BIN || 'python3',
         args,
       }, {
@@ -496,6 +606,7 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
   server.ipStarts = starts;
   server.jobs = jobs;
   server.killActive = () => stopJob(active);
+  server.on('close', () => piper?.close());
   return server;
 }
 
