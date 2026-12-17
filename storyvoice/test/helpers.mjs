@@ -15,8 +15,38 @@ export const canSpawnFakes = process.platform !== 'win32';
 // Stand-in for `python -m piper --output-raw`: writes the text back to stdout as its "audio"; text
 // with "SLOW" keeps writing until killed, "STUBBORN" also ignores SIGTERM, and "FAIL" writes to
 // stderr and exits 1. Every call is logged to SV_FAKE_LOG as a JSON line.
+//
+// Run as `piper_worker.py MODEL...` it is the warm Piper worker instead: logs {worker: models, pid},
+// then per JSON request line logs {job: request} and answers with the text as one PCM frame and an
+// end frame. "FAIL" sends a job-failed frame instead of the end frame, "CRASH" exits 1 mid-job,
+// "SLOW"/"STUBBORN" keep sending frames as above. SV_FAKE_WORKER=die makes it exit 1 at start.
 const fakePiper = `#!${process.execPath}
 const {appendFileSync} = require('node:fs');
+if (process.argv[2]?.endsWith('piper_worker.py')) {
+  appendFileSync(process.env.SV_FAKE_LOG, JSON.stringify({worker: process.argv.slice(3), pid: process.pid}) + '\\n');
+  if (process.env.SV_FAKE_WORKER === 'die') process.exit(1);
+  const size = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const frame = data => process.stdout.write(Buffer.concat([size(Buffer.byteLength(data)), Buffer.from(data)]));
+  let pending = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', d => {
+    pending += d;
+    for (let i; (i = pending.indexOf('\\n')) !== -1; pending = pending.slice(i + 1)) {
+      const job = JSON.parse(pending.slice(0, i));
+      appendFileSync(process.env.SV_FAKE_LOG, JSON.stringify({job}) + '\\n');
+      const {text} = job;
+      if (text.includes('STUBBORN')) process.on('SIGTERM', () => {});
+      frame(text);
+      if (text.includes('CRASH')) process.exit(1);
+      if (text.includes('FAIL')) {
+        process.stderr.write('secret engine detail /opt/piper\\n');
+        process.stdout.write(size(0xFFFFFFFF));
+      } else if (text.includes('SLOW') || text.includes('STUBBORN')) setInterval(() => frame('pcm'), 10);
+      else process.stdout.write(size(0));
+    }
+  });
+  return;
+}
 appendFileSync(process.env.SV_FAKE_LOG, JSON.stringify({piper: process.argv.slice(2)}) + '\\n');
 let text = '';
 process.stdin.setEncoding('utf8');
@@ -32,7 +62,8 @@ process.stdin.on('end', () => {
 });
 `;
 // Stand-in for ffmpeg: reads stdin, creates the output file (the last argument) on the first data as
-// ffmpeg does, and exits 0 at the end of input. Input with "BROKEN" leaves a partial file and exits 1.
+// ffmpeg does, and exits 0 at the end of input. Input with "BROKEN" leaves a partial file and exits 1;
+// input with "DEAF" ignores SIGTERM, as real ffmpeg does while it waits on stdin, until input ends.
 const fakeFfmpeg = `#!${process.execPath}
 const {appendFileSync, writeFileSync} = require('node:fs');
 appendFileSync(process.env.SV_FAKE_LOG, JSON.stringify({ffmpeg: process.argv.slice(2)}) + '\\n');
@@ -41,6 +72,7 @@ let started = false;
 process.stdin.on('data', d => {
   if (!started) writeFileSync(out, 'ID3');
   started = true;
+  if (d.toString().includes('DEAF')) process.on('SIGTERM', () => {});
   if (d.toString().includes('BROKEN')) {
     process.stderr.write('secret encoder detail\\n');
     process.exit(1);
@@ -52,7 +84,7 @@ process.stdin.on('end', () => {
 `;
 
 const SV_KEYS = ['SV_ALLOWED_HOSTS', 'SV_MAX_CHARS', 'SV_PER_IP_PER_HOUR',
-  'SV_GLOBAL_PER_HOUR', 'SV_CANCEL_REFUND_SECONDS', 'SV_AUDIO_TTL_HOURS', 'SV_AUDIO_DIR', 'PYTHON_BIN', 'FFMPEG_BIN', 'SV_FAKE_LOG'];
+  'SV_GLOBAL_PER_HOUR', 'SV_CANCEL_REFUND_SECONDS', 'SV_AUDIO_TTL_HOURS', 'SV_AUDIO_DIR', 'PYTHON_BIN', 'FFMPEG_BIN', 'SV_FAKE_LOG', 'SV_PIPER_WORKER', 'SV_FAKE_WORKER'];
 
 // Creates a server with the given env on a random port, in a fresh temp dir.
 export async function startServer(env = {}, {kokoro = true} = {}) {

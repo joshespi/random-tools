@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Server-pull deploys: a systemd timer on the server runs this as the deploy
 # user (units in deploy/systemd/). It deploys the newest v* tag whose commit is
-# on origin/main through scripts/deploy.sh, so no CI runner has to reach the
-# server. See docs/deploy-runner.md.
+# on origin/main through scripts/deploy.sh. See docs/deploy.md.
 #
 #   scripts/deploy-pull.sh              # the checkout this script lives in
 #   scripts/deploy-pull.sh /srv/tvtime  # another repo's checkout
@@ -12,7 +11,7 @@
 #                                    repo; it must take DEPLOY_REF=<commit>
 #                                    and --rollback like ours does
 #   DEPLOY_BRANCH=main               a tag deploys only if its commit is on
-#                                    origin/<branch> (the same gate as CI)
+#                                    origin/<branch>
 #   DEPLOY_REQUIRE_SIGNED=1          deploy only tags that pass git verify-tag
 #
 # .deploy-pull-state (gitignored) is one line, "<tag> <commit> <result>", for
@@ -20,7 +19,7 @@
 #   deploying  set before deploy.sh runs; left there if this run was killed
 #   ok         deploy.sh passed
 #   failed     deploy.sh failed; --rollback was run
-#   live       the tag's commit was already checked out (CI deployed it)
+#   live       the tag's commit was already checked out (deployed by hand or an older path)
 #   rejected   DEPLOY_REQUIRE_SIGNED=1 and the tag did not verify
 # A tag and commit already in the state are never tried again, whatever the
 # result, so a broken tag doesn't deploy and roll back every tick. To retry,
@@ -72,7 +71,7 @@ main() {
         return 0
     fi
 
-    # While CI still deploys too, it usually gets there first.
+    # Already live (deployed by hand, or by the retired CI path): just record it.
     if [ "$commit" = "$(git rev-parse HEAD)" ]; then
         echo "$tag (${commit:0:7}) is already checked out; nothing to deploy"
         echo "$tag $commit live" > "$state_file"
@@ -95,7 +94,7 @@ main() {
         return 0
     fi
 
-    # Same as CI's rollback step: deploy.sh refuses (and says so) when the
+    # Roll back the failed deploy: deploy.sh refuses (and says so) when the
     # failed deploy never got as far as its checkout.
     echo "$tag $commit failed" > "$state_file"
     echo "ERROR: deploy of $tag failed; rolling back" >&2

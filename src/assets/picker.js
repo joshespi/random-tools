@@ -51,6 +51,8 @@ function saveState() {
 
 // Reads randomizer_picker_v2, or migrates randomizer_picker_v1 (left untouched) into it.
 let state = loadPickerState(storage, defaultState);
+// Bumped by anything that should drop a pick still animating (reset, Clear history).
+let pickEpoch = 0;
 
 function currentSet() {
     return findSet(state, state.current);
@@ -526,7 +528,8 @@ function lastPickFor(setId) {
 
 function doPick() {
     // The set can change during the reel animation; log the pick under the set it came from.
-    const pickState = state;
+    // A reset or Clear history during the reel drops the pick.
+    const epoch = pickEpoch;
     const set      = currentSet();
     const { id: setId, name: setName } = set;
     const options  = set.options;
@@ -556,7 +559,7 @@ function doPick() {
 
     const finish = () => {
         btn.disabled = false;
-        if (state !== pickState) return;
+        if (pickEpoch !== epoch) return;
         if (total > 0) {
             const pct = Math.round((chosen[1] / total) * 100);
             noteEl.textContent = `${pct}% chance today`;
@@ -614,6 +617,7 @@ function doPick() {
 async function resetToDefaults() {
     if (!await confirmAction('Reset all sets and history to defaults?', 'Reset')) return;
     state = defaultState();
+    pickEpoch++;
     expandedRows.clear();
     saveState();
     render();
@@ -622,6 +626,7 @@ async function resetToDefaults() {
 async function clearHistory() {
     if (!await confirmAction('Clear pick history?', 'Clear')) return;
     state.history = [];
+    pickEpoch++;
     saveState();
     renderHistory();
     renderWeights();

@@ -2,5 +2,7 @@
 !Dockerfile
 !server.mjs
 !kokoro_tts.py
+!piper_worker.py
+!onnx_threads.py
 !voices/*MODEL_CARD.md
 test

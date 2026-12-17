@@ -18,6 +18,8 @@ except ImportError:
     np = sf = None
 
 SCRIPT = Path(__file__).resolve().parent.parent / "kokoro_tts.py"
+# The script imports onnx_threads from its own folder.
+sys.path.insert(0, str(SCRIPT.parent))
 
 spec = importlib.util.spec_from_file_location("kokoro_tts", SCRIPT)
 kokoro_tts = importlib.util.module_from_spec(spec)

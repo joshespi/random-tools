@@ -2,11 +2,11 @@
 # Brings the running stack up to date. Run from the repo root on the server:
 #
 #   scripts/deploy.sh                    # tip of main
-#   DEPLOY_REF=v1.2.0 scripts/deploy.sh  # an exact tag or commit (what CI does)
+#   DEPLOY_REF=v1.2.0 scripts/deploy.sh  # an exact tag or commit (what deploy-pull.sh does)
 #   scripts/deploy.sh --rollback         # undo the last deploy, if it failed
 #
-# CI reaches this through /usr/local/bin/deploy-app on the server; see
-# docs/deploy-runner.md. A DEPLOY_REF or --rollback leaves the checkout on a
+# scripts/deploy-pull.sh runs this from a systemd timer on the server; see
+# docs/deploy.md. A DEPLOY_REF or --rollback leaves the checkout on a
 # detached HEAD, which is expected.
 #
 # Order: pick the code, rebuild the images (layer-cached) with the short
@@ -59,7 +59,7 @@ main() {
     # deploy that moved the code. state is "pending" from the checkout until
     # the health check passes, then "ok"; a rollback sets it to "rolled-back".
     if [ "$rollback" = 1 ]; then
-        # Undo only a deploy that moved the code and then failed. CI calls this
+        # Undo only a deploy that moved the code and then failed. deploy-pull.sh calls this
         # after any failed deploy step, including one that died before its
         # checkout (lock, dirty tree, bad ref); rolling back then would take
         # the healthy live commit back a version.
@@ -91,7 +91,7 @@ main() {
     after="$(git rev-parse HEAD)"
     echo "==> ${before:0:7} -> ${after:0:7}"
 
-    # Remember where we came from, so --rollback (and CI's rollback step) can
+    # Remember where we came from, so --rollback (and deploy-pull.sh after a failure) can
     # undo this deploy if it fails from here on. A deploy that changed no code
     # leaves the record alone: it has nothing of its own to undo.
     local recorded=0
