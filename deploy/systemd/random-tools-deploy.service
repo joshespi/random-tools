@@ -1,6 +1,5 @@
 # Runs scripts/deploy-pull.sh once: deploys the newest v* tag on main, if it
-# is new. Started by random-tools-deploy.timer. See docs/deploy-runner.md,
-# "Server-pull deploys".
+# is new. Started by random-tools-deploy.timer. See docs/deploy.md.
 #
 # Template: replace @REPO_DIR@ (the prod checkout, absolute path) and
 # @DEPLOY_USER@ (the user that owns it and can run docker; today joshe), then
