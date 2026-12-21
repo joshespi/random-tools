@@ -173,6 +173,9 @@ export const post = (request, urlPath, data, headers = {}) => request({
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// The lines a mocked console method was called with, each call's arguments joined by spaces.
+export const logLines = mocked => mocked.mock.calls.map(c => c.arguments.join(' '));
+
 // Polls /api/jobs/<id> until the job leaves the running state (gives up after ~maxMs).
 export async function waitForJob(request, id, maxMs = 5000) {
   for (let i = 0; i < maxMs / 25; i++) {

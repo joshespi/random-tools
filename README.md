@@ -13,6 +13,8 @@ Small everyday tools. PHP + Tailwind, runs in Docker. Almost everything stays in
 
 The app is installable as a PWA and works offline once visited (service worker in `src/sw.js`).
 
+What changed in each release: [CHANGELOG.md](CHANGELOG.md).
+
 ## Run
 
 ```bash

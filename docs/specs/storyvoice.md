@@ -208,7 +208,11 @@ A job that fails after it started reports `state: "error"` with "Could not creat
 ### Generation pipeline
 
 - The engine reads the text on stdin and writes raw PCM to stdout. PCM (pulse-code modulation) is uncompressed audio: here, signed 16-bit little-endian samples, one channel, with no file header.
-- Piper runs as `python -m piper --output-raw`. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
+- Piper runs in a warm worker when `SV_PIPER_WORKER=1` (the image default), else as `python -m piper --output-raw` per job. Kokoro runs as `kokoro_tts.py --output -`, 24000 Hz.
+- The warm worker is one long-running `piper_worker.py` with every installed Piper voice loaded. It takes one JSON request per job and sends the same raw PCM as `piper --output-raw`. The rules:
+  - A worker the server stops (cancel, timeout, a failed encoder) is replaced at once.
+  - If the worker crashes mid-job, that job is retried once as its own `python -m piper` process, within the job's original 20 minutes. A cancelled job is not retried. The replacement worker starts only after the retry ends, so the two never load the models at the same time.
+  - After 3 crashes in a row with no clean job in between, the server stops using the worker and runs Piper as one process per job until it restarts.
 - The PCM is piped straight into `ffmpeg` (`-f s16le -ar <rate> -ac 1`), which writes the MP3. There is no temporary WAV file. The one phase is "Speaking your story".
 - If either program fails, the other is stopped. Process names and exit codes are logged for diagnosis.
 - `kokoro_tts.py` can still write a WAV file with `--output <path>`; the server does not use it.
@@ -234,6 +238,7 @@ Defaults shown. The compose file passes the `SV_*` limits and `SV_CPUS` through;
 | `SV_VOICES_DIR` | `<app dir>/voices` | Where voice models are read (mainly tests) |
 | `FFMPEG_BIN` | `ffmpeg` | Encoder program (mainly tests) |
 | `PYTHON_BIN` | `python3` (Dockerfile: `/opt/tts/bin/python`) | Python used for Piper and Kokoro (mainly tests) |
+| `SV_PIPER_WORKER` | off (Dockerfile: `1`) | `1` keeps a warm Piper worker running instead of starting Piper for each job, see Generation pipeline |
 | `HOST` | `127.0.0.1` (Dockerfile: `0.0.0.0`) | Address the server listens on |
 | `PORT` | 43187 (Dockerfile: 43188) | Port the server listens on |
 
@@ -245,7 +250,7 @@ A numeric variable that is missing, not a number, or not above 0 falls back to i
 | --- | --- |
 | Jobs at once | 1 (409 for any other start request, including from the same user) |
 | Per-IP and global rate limits | Rolling one-hour windows, kept in memory, reset when the server restarts |
-| Job timeout | 20 minutes. Both programs receive SIGTERM, then SIGKILL if still running after 5 seconds |
+| Job timeout | 20 minutes from the start, covering a crash retry too. Both programs receive SIGTERM, then SIGKILL if still running after 5 seconds |
 | MP3 retention | `SV_AUDIO_TTL_HOURS`, measured from the file's last write; a sweep runs at start and every 15 minutes, so a file can live up to 15 minutes longer |
 | Failed job retention | `error` and `cancelled` jobs: `SV_AUDIO_TTL_HOURS` after the job finished, by the same sweep |
 | Proxy timeout | Apache `ProxyTimeout 30` seconds per request (polling and the start request are short, so this is not the job timeout) |
