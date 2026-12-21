@@ -3,7 +3,7 @@ import {test, describe} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, utimesSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
-import {startServer, post, waitForJob, sleep, VALID, canSpawnFakes} from './helpers.mjs';
+import {startServer, post, waitForJob, sleep, logLines, VALID, canSpawnFakes} from './helpers.mjs';
 
 const HOUR = 60 * 60 * 1000;
 const skip = !canSpawnFakes && 'fake piper/ffmpeg scripts need a shebang (Linux/macOS)';
@@ -106,7 +106,7 @@ describe('stuck and failing engines', {skip}, () => {
       const done = await waitForJob(sv.request, id);
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
-      const lines = logged.mock.calls.map(c => c.arguments.join(' '));
+      const lines = logLines(logged);
       assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
       assert.ok(lines.every(l => !l.includes('secret engine detail')));
       assert.equal(existsSync(path.join(sv.audioDir, id + '.wav')), false);
@@ -127,7 +127,7 @@ describe('stuck and failing engines', {skip}, () => {
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
-      const lines = logged.mock.calls.map(c => c.arguments.join(' '));
+      const lines = logLines(logged);
       assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
       assert.ok(lines.every(l => !l.includes('secret encoder detail')));
       assert.equal((await sv.request({path: '/api/status'})).body.busy, false);
@@ -144,7 +144,7 @@ describe('stuck and failing engines', {skip}, () => {
       const done = await waitForJob(sv.request, id);
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
-      const lines = logged.mock.calls.map(c => c.arguments.join(' '));
+      const lines = logLines(logged);
       assert.ok(lines.some(l => l.includes(id) && l.includes('ENOENT')), lines.join('\n'));
       assert.equal((await sv.request({path: '/api/status'})).body.busy, false);
     } finally {

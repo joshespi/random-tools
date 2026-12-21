@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import path from 'node:path';
 import {frameReader} from '../server.mjs';
-import {startServer, post, waitForJob, sleep, VALID, canSpawnFakes} from './helpers.mjs';
+import {startServer, post, waitForJob, sleep, logLines, VALID, canSpawnFakes} from './helpers.mjs';
 
 const skip = !canSpawnFakes && 'fake piper/ffmpeg scripts need a shebang (Linux/macOS)';
 const WORKER = {SV_PIPER_WORKER: '1'};
@@ -128,7 +128,7 @@ describe('warm Piper worker', {skip}, () => {
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
-      const lines = logged.mock.calls.map(c => c.arguments.join(' '));
+      const lines = logLines(logged);
       assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
       assert.ok(lines.every(l => !l.includes('secret engine detail')));
 
@@ -200,6 +200,8 @@ describe('warm Piper worker', {skip}, () => {
       const next = await post(sv.request, '/api/generate', VALID);
       assert.equal((await waitForJob(sv.request, next.body.id)).state, 'ready');
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
+      // A worker we stopped is not a crash: no retry.
+      assert.equal(piperSpawns(sv).length, 0);
     } finally {
       await sv.close();
     }
@@ -216,26 +218,131 @@ describe('warm Piper worker', {skip}, () => {
       await waitForWorkers(sv, 2);
       const next = await post(sv.request, '/api/generate', VALID);
       assert.equal((await waitForJob(sv.request, next.body.id)).state, 'ready');
+      // The worker was stopped because ffmpeg failed, not crashed: no retry.
+      assert.equal(piperSpawns(sv).length, 0);
     } finally {
       await sv.close();
     }
   });
 
-  test('a worker that dies mid-job errors that job and is replaced', async t => {
+  test('a worker that dies mid-job is replaced and the job is retried once as its own Piper process', async t => {
     const logged = t.mock.method(console, 'error', () => {});
     const sv = await startServer(WORKER);
     try {
+      await waitForWorkers(sv, 1);
       const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'CRASH story'});
+      const done = await waitForJob(sv.request, id);
+      assert.equal(done.state, 'ready');
+      assert.equal((await sv.request({path: `/audio/${id}.mp3`})).raw, 'ID3');
+      assert.equal(jobs(sv).length, 1);
+      const [{piper}] = piperSpawns(sv);
+      assert.ok(piper.includes('--output-raw'));
+      // The retry's own ffmpeg wrote the MP3 (the first attempt's is stopped, maybe before it logs).
+      assert.equal(sv.calls().findLast(c => c.ffmpeg).ffmpeg.at(-1), path.join(sv.audioDir, id + '.mp3.part'));
+      const lines = logLines(logged);
+      assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
+      assert.ok(lines.every(l => !l.includes('one Piper process per job')), lines.join('\n'));
+      // The replacement worker starts only after the retry, so the two never load the models at once.
+      await waitForWorkers(sv, 2);
+      const order = sv.calls().filter(c => c.worker || c.piper).map(c => (c.worker ? 'worker' : 'piper'));
+      assert.deepEqual(order, ['worker', 'piper', 'worker']);
+
+      const next = await post(sv.request, '/api/generate', VALID);
+      assert.equal((await waitForJob(sv.request, next.body.id)).state, 'ready');
+      assert.equal(jobs(sv).length, 2);
+      assert.equal(piperSpawns(sv).length, 1);
+    } finally {
+      await sv.close();
+    }
+  });
+
+  test('a job whose retry fails too errors without an MP3', async t => {
+    t.mock.method(console, 'error', () => {});
+    const sv = await startServer(WORKER);
+    try {
+      await waitForWorkers(sv, 1);
+      // CRASH kills the worker; FAIL then fails the Piper process.
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'CRASH FAIL story'});
       const done = await waitForJob(sv.request, id);
       assert.equal(done.state, 'error');
       assert.equal(done.error, 'Could not create the audio. Please try again.');
+      assert.equal(piperSpawns(sv).length, 1);
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
-      const lines = logged.mock.calls.map(c => c.arguments.join(' '));
-      assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
+      assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3.part')), false);
+    } finally {
+      await sv.close();
+    }
+  });
+
+  test('cancel during the retry stops it, and only then is the worker replaced', async t => {
+    t.mock.method(console, 'error', () => {});
+    const sv = await startServer(WORKER);
+    try {
+      await waitForWorkers(sv, 1);
+      // CRASH kills the worker; SLOW keeps the retry's Piper process running until it is stopped.
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'CRASH SLOW story'});
+      for (let i = 0; i < 200 && !piperSpawns(sv).length; i++) await sleep(25);
+      assert.equal(piperSpawns(sv).length, 1);
+      // The crashed worker waits for the retry, which is still running.
+      await sleep(100);
+      assert.equal(workers(sv).length, 1);
+
+      await post(sv.request, '/api/cancel', {id});
+      const done = await waitForJob(sv.request, id);
+      assert.equal(done.state, 'cancelled');
+      assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
+      assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3.part')), false);
       await waitForWorkers(sv, 2);
+
       const next = await post(sv.request, '/api/generate', VALID);
       assert.equal((await waitForJob(sv.request, next.body.id)).state, 'ready');
+      assert.equal(jobs(sv).length, 2);
+      assert.equal(piperSpawns(sv).length, 1);
+    } finally {
+      await sv.close();
+    }
+  });
+
+  test('a worker that dies after the job\'s time is up is not retried and the job times out', async t => {
+    t.mock.method(console, 'error', () => {});
+    const now = Date.now.bind(Date);
+    let skew = 0;
+    t.mock.method(Date, 'now', () => now() + skew);
+    const sv = await startServer(WORKER);
+    try {
+      await waitForWorkers(sv, 1);
+      // Paused, the worker only reads the job (and crashes) once the clock has passed the timeout.
+      const [{pid}] = workers(sv);
+      process.kill(pid, 'SIGSTOP');
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'CRASH story'});
+      skew = 21 * 60 * 1000;
+      process.kill(pid, 'SIGCONT');
+      const done = await waitForJob(sv.request, id);
+      assert.equal(done.state, 'error');
+      assert.equal(done.error, 'Narration took too long and was stopped. Try a shorter passage.');
       assert.equal(piperSpawns(sv).length, 0);
+      assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
+    } finally {
+      await sv.close();
+    }
+  });
+
+  test('crashes with clean jobs in between keep the worker in use', async t => {
+    const logged = t.mock.method(console, 'error', () => {});
+    const sv = await startServer({...WORKER, SV_PER_IP_PER_HOUR: '10'});
+    try {
+      for (let i = 1; i <= 3; i++) {
+        await waitForWorkers(sv, i);
+        const crash = await post(sv.request, '/api/generate', {...VALID, text: 'CRASH story'});
+        assert.equal((await waitForJob(sv.request, crash.body.id)).state, 'ready');
+        await waitForWorkers(sv, i + 1);
+        const clean = await post(sv.request, '/api/generate', VALID);
+        assert.equal((await waitForJob(sv.request, clean.body.id)).state, 'ready');
+      }
+      assert.equal(jobs(sv).length, 6);
+      assert.equal(piperSpawns(sv).length, 3); // the three retries only
+      const lines = logLines(logged);
+      assert.ok(lines.every(l => !l.includes('one Piper process per job')), lines.join('\n'));
     } finally {
       await sv.close();
     }
