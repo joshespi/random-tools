@@ -27,6 +27,7 @@ ABBREVIATION = re.compile(
 )
 
 
+# Mirrored by splitSentences in src/assets/readaloud-core.js: change both together.
 def split_sentences(text):
     sentences = []
     for part in SENTENCE_END.split(text):
