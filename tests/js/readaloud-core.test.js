@@ -1,98 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { splitSentences, chunkLong, localVoices, defaultVoice } = require('../../src/assets/readaloud-core.js');
 
 const split = text => splitSentences(text).map(s => s.text);
 
-test('splits on period', () => {
-    assert.deepEqual(split('One two. Three four.'), ['One two.', 'Three four.']);
-});
-test('splits on exclamation', () => {
-    assert.deepEqual(split('Stop! Go now.'), ['Stop!', 'Go now.']);
-});
-test('splits on question mark', () => {
-    assert.deepEqual(split('Why? Because.'), ['Why?', 'Because.']);
-});
-test('splits on ellipsis character', () => {
-    assert.deepEqual(split('Well… maybe so.'), ['Well…', 'maybe so.']);
-});
-test('splits after closing double quote', () => {
-    assert.deepEqual(split('He said "go." Then left.'), ['He said "go."', 'Then left.']);
-});
-test('splits after closing curly quote', () => {
-    assert.deepEqual(split('She said “go.” Then left.'), ['She said “go.”', 'Then left.']);
-});
-test('splits after closing single quote', () => {
-    assert.deepEqual(split("It was 'fine.' Then left."), ["It was 'fine.'", 'Then left.']);
-});
-test('splits after closing curly apostrophe', () => {
-    assert.deepEqual(split('It was ‘fine.’ Then left.'), ['It was ‘fine.’', 'Then left.']);
-});
-test('splits after closing parenthesis', () => {
-    assert.deepEqual(split('It ended (barely.) Then began.'), ['It ended (barely.)', 'Then began.']);
-});
-test('splits after closing bracket', () => {
-    assert.deepEqual(split('It ended [barely!] Then began.'), ['It ended [barely!]', 'Then began.']);
-});
-test('splits on blank line paragraph break without punctuation', () => {
-    assert.deepEqual(split('First paragraph\n\nSecond paragraph'), ['First paragraph', 'Second paragraph']);
-});
-test('blank line with whitespace is paragraph break', () => {
-    assert.deepEqual(split('First\n  \nSecond'), ['First', 'Second']);
-});
-test('single newline is not a split', () => {
-    assert.deepEqual(split('First line\nsecond line'), ['First line\nsecond line']);
-});
-test('no split without whitespace after punctuation', () => {
-    assert.deepEqual(split('Version 3.14 is out.'), ['Version 3.14 is out.']);
-});
-test('does not split after Mr', () => {
-    assert.deepEqual(split('Mr. Smith left.'), ['Mr. Smith left.']);
-});
-test('does not split after Mrs', () => {
-    assert.deepEqual(split('Mrs. Smith left.'), ['Mrs. Smith left.']);
-});
-test('does not split after Dr', () => {
-    assert.deepEqual(split('Dr. Smith left.'), ['Dr. Smith left.']);
-});
-test('does not split after St', () => {
-    assert.deepEqual(split('St. Louis is big.'), ['St. Louis is big.']);
-});
-test('does not split after e.g.', () => {
-    assert.deepEqual(split('Use fruit, e.g. apples.'), ['Use fruit, e.g. apples.']);
-});
-test('does not split after i.e.', () => {
-    assert.deepEqual(split('Use fruit, i.e. apples.'), ['Use fruit, i.e. apples.']);
-});
-test('does not split after single initials', () => {
-    assert.deepEqual(split('J. R. R. Tolkien wrote it.'), ['J. R. R. Tolkien wrote it.']);
-});
-test('splits after normal word ending in abbreviation letters', () => {
-    assert.deepEqual(split('It was a bad Cadr. Next one.'), ['It was a bad Cadr.', 'Next one.']);
-});
-test('splits after normal word', () => {
-    assert.deepEqual(split('He left. She stayed.'), ['He left.', 'She stayed.']);
-});
-test('splits after abbreviation then normal sentence end', () => {
-    assert.deepEqual(split('Dr. Smith left. She stayed.'), ['Dr. Smith left.', 'She stayed.']);
-});
-test('drops ellipsis-only piece', () => {
-    assert.deepEqual(split('Hello there. ... Next one.'), ['Hello there.', 'Next one.']);
-});
-test('drops dash-only piece', () => {
-    assert.deepEqual(split('Hello there.\n\n—\n\nNext one.'), ['Hello there.', 'Next one.']);
-});
-test('input with no word characters gives no sentences', () => {
-    assert.deepEqual(split('... — !!!'), []);
-});
-test('empty input gives no sentences', () => {
-    assert.deepEqual(splitSentences(''), []);
-});
-test('whitespace-only input gives no sentences', () => {
-    assert.deepEqual(splitSentences('  \n\n \t '), []);
-});
-test('non-ASCII letters count as word characters', () => {
-    assert.deepEqual(split('Él llegó. Ñandú.'), ['Él llegó.', 'Ñandú.']);
+// Shared with storyvoice/test/test_kokoro_tts.py: both splitters must give the same sentence texts.
+const cases = JSON.parse(fs.readFileSync(path.join(__dirname, '../../storyvoice/test/sentence-cases.json'), 'utf8'));
+
+test('splitSentences matches the cases shared with split_sentences', () => {
+    assert.ok(cases.length > 0);
+    for (const c of cases) assert.deepEqual(split(c.input), c.expected, c.name);
 });
 
 test('offsets index the original text across abbreviation join and blank-line break', () => {

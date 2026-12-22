@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import os
 import runpy
 import signal
@@ -28,93 +29,18 @@ spec.loader.exec_module(kokoro_tts)
 split = kokoro_tts.split_sentences
 
 
+# Shared with tests/js/readaloud-core.test.js: both splitters must give the same sentence texts.
+# Found next to this file, since CI mounts only the test folder into the image.
+CASES = Path(__file__).resolve().parent / "sentence-cases.json"
+
+
 class SplitSentencesTest(unittest.TestCase):
-    def test_splits_on_period(self):
-        self.assertEqual(split("One two. Three four."), ["One two.", "Three four."])
-
-    def test_splits_on_exclamation(self):
-        self.assertEqual(split("Stop! Go now."), ["Stop!", "Go now."])
-
-    def test_splits_on_question_mark(self):
-        self.assertEqual(split("Why? Because."), ["Why?", "Because."])
-
-    def test_splits_on_ellipsis_character(self):
-        self.assertEqual(split("Well… maybe so."), ["Well…", "maybe so."])
-
-    def test_splits_after_closing_double_quote(self):
-        self.assertEqual(split('He said "go." Then left.'), ['He said "go."', "Then left."])
-
-    def test_splits_after_closing_curly_quote(self):
-        self.assertEqual(split("She said “go.” Then left."), ["She said “go.”", "Then left."])
-
-    def test_splits_after_closing_single_quote(self):
-        self.assertEqual(split("It was 'fine.' Then left."), ["It was 'fine.'", "Then left."])
-
-    def test_splits_after_closing_curly_apostrophe(self):
-        self.assertEqual(split("It was ‘fine.’ Then left."), ["It was ‘fine.’", "Then left."])
-
-    def test_splits_after_closing_parenthesis(self):
-        self.assertEqual(split("It ended (barely.) Then began."), ["It ended (barely.)", "Then began."])
-
-    def test_splits_after_closing_bracket(self):
-        self.assertEqual(split("It ended [barely!] Then began."), ["It ended [barely!]", "Then began."])
-
-    def test_splits_on_blank_line_paragraph_break_without_punctuation(self):
-        self.assertEqual(split("First paragraph\n\nSecond paragraph"), ["First paragraph", "Second paragraph"])
-
-    def test_blank_line_with_whitespace_is_paragraph_break(self):
-        self.assertEqual(split("First\n  \nSecond"), ["First", "Second"])
-
-    def test_single_newline_is_not_a_split(self):
-        self.assertEqual(split("First line\nsecond line"), ["First line\nsecond line"])
-
-    def test_no_split_without_whitespace_after_punctuation(self):
-        self.assertEqual(split("Version 3.14 is out."), ["Version 3.14 is out."])
-
-    def test_does_not_split_after_mr(self):
-        self.assertEqual(split("Mr. Smith left."), ["Mr. Smith left."])
-
-    def test_does_not_split_after_mrs(self):
-        self.assertEqual(split("Mrs. Smith left."), ["Mrs. Smith left."])
-
-    def test_does_not_split_after_dr(self):
-        self.assertEqual(split("Dr. Smith left."), ["Dr. Smith left."])
-
-    def test_does_not_split_after_st(self):
-        self.assertEqual(split("St. Louis is big."), ["St. Louis is big."])
-
-    def test_does_not_split_after_eg(self):
-        self.assertEqual(split("Use fruit, e.g. apples."), ["Use fruit, e.g. apples."])
-
-    def test_does_not_split_after_ie(self):
-        self.assertEqual(split("Use fruit, i.e. apples."), ["Use fruit, i.e. apples."])
-
-    def test_does_not_split_after_single_initials(self):
-        self.assertEqual(split("J. R. R. Tolkien wrote it."), ["J. R. R. Tolkien wrote it."])
-
-    def test_splits_after_normal_word_ending_in_abbreviation_letters(self):
-        self.assertEqual(split("It was a bad Cadr. Next one."), ["It was a bad Cadr.", "Next one."])
-
-    def test_splits_after_normal_word(self):
-        self.assertEqual(split("He left. She stayed."), ["He left.", "She stayed."])
-
-    def test_splits_after_abbreviation_then_normal_sentence_end(self):
-        self.assertEqual(split("Dr. Smith left. She stayed."), ["Dr. Smith left.", "She stayed."])
-
-    def test_drops_ellipsis_only_piece(self):
-        self.assertEqual(split("Hello there. ... Next one."), ["Hello there.", "Next one."])
-
-    def test_drops_dash_only_piece(self):
-        self.assertEqual(split("Hello there.\n\n—\n\nNext one."), ["Hello there.", "Next one."])
-
-    def test_input_with_no_word_characters_gives_no_sentences(self):
-        self.assertEqual(split("... — !!!"), [])
-
-    def test_empty_input_gives_no_sentences(self):
-        self.assertEqual(split(""), [])
-
-    def test_whitespace_only_input_gives_no_sentences(self):
-        self.assertEqual(split(" \n\n \t "), [])
+    def test_matches_the_cases_shared_with_split_sentences_js(self):
+        cases = json.loads(CASES.read_text(encoding="utf-8"))
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                self.assertEqual(split(case["input"]), case["expected"])
 
 
 @unittest.skipUnless(np is not None and sf is not None, "numpy and soundfile are required")
