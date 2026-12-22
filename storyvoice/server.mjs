@@ -26,6 +26,7 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const JOB_TIMEOUT_MS = 20 * MINUTE; // kill a stuck piper/kokoro/ffmpeg run
 const TIMED_OUT = 'Narration took too long and was stopped. Try a shorter passage.';
+const CANCELLED = 'Generation cancelled.';
 const CLEANUP_EVERY_MS = 15 * MINUTE;
 const MAX_JOBS_KEPT = 100; // floor; the real cap also covers every job the global limit allows within the TTL
 const KILL_GRACE_MS = 5000; // SIGTERM first, then SIGKILL if piper/ffmpeg hasn't exited
@@ -127,72 +128,67 @@ export function frameReader({onAudio, onDone}) {
   };
 }
 
-// Keeps one piper_worker.py running with the given Piper models loaded. job(request) runs a request
-// on it (see workerJob), or returns null when there is no worker to use. A worker we stopped
-// (cancel, timeout, a failed encoder) is replaced at once; one that dies by itself is replaced too,
-// until it has died WORKER_DEATHS times with no clean job in between. A crash mid-job waits to be
-// replaced until resume(), so the job's retry and a new worker never load the models at once.
+// Keeps one piper_worker.py running with the given Piper models loaded. A worker we stopped (cancel,
+// timeout, a failed encoder) is replaced at once; one that dies by itself is replaced too, until it
+// has died WORKER_DEATHS times with no clean job in between. narrate() runs jobs on it.
 function piperWorker(command, models) {
   let child = null;
   let deaths = 0;
   let closed = false;
-  let busy = null; // the worker a job is running on
-  let replacementPending = false; // a crashed worker's replacement waits for resume()
+  let inUse = null; // the worker narrate() is using, until it settles
   // Workers we stopped on purpose; any other exit is a crash.
   const recycled = new WeakSet();
+  const exitedWorkers = new WeakSet();
+  const crashed = worker => exitedWorkers.has(worker) && !recycled.has(worker);
   const recycle = worker => {
     recycled.add(worker);
     if (child === worker) child = null;
     stop(worker);
+  };
+  const replace = () => {
+    if (!closed && deaths < WORKER_DEATHS) start();
   };
   const start = () => {
     const worker = spawn(command, [path.join(root, 'piper_worker.py'), ...models], {cwd: root, stdio: ['pipe', 'pipe', 'ignore']});
     child = worker;
     worker.stdin.on('error', () => {});
     worker.stdout.on('error', () => {});
-    let gone = false;
     const exited = () => {
-      if (gone) return;
-      gone = true;
+      if (exitedWorkers.has(worker)) return;
+      exitedWorkers.add(worker);
       if (child === worker) child = null;
-      const crashed = !recycled.has(worker);
-      if (crashed && ++deaths >= WORKER_DEATHS) {
+      if (crashed(worker) && ++deaths >= WORKER_DEATHS) {
         console.error('storyvoice: the Piper worker keeps dying; narrating with one Piper process per job.');
       }
-      if (closed || deaths >= WORKER_DEATHS) return;
-      if (crashed && busy === worker) replacementPending = true;
-      else start();
+      // A crash while narrate() is using the worker is replaced by narrate(), after any retry.
+      if (!(crashed(worker) && worker === inUse)) replace();
     };
     // A failed spawn may report only through error.
     worker.on('error', () => { if (worker.pid === undefined) exited(); });
-    // Registered before any job's close listener (workerJob's died), so exited() still sees busy and
-    // defers a mid-job crash's replacement; the job's close handler clears busy only afterwards.
     worker.on('close', exited);
   };
   start();
   return {
-    // The caller must call resume() once the job and any retry are settled, or a worker that
-    // crashed on this job is never replaced.
-    job(request) {
+    // Narrates request through attempt(narrator, retry), which runs one narrator step (see run()):
+    // the worker, or fallback (a spawned Piper narrator) when there is no worker to use. A worker
+    // that dies by itself during the attempt gets one retry with fallback; only once that settles is
+    // the worker replaced, so the two never load the models at once.
+    async narrate(request, fallback, attempt) {
       const worker = child;
-      if (!worker) return null;
-      const job = workerJob(worker, request, {
-        recycle: () => recycle(worker),
-        recycled: () => recycled.has(worker),
-      });
-      busy = worker;
-      job.once('close', code => {
-        if (busy === worker) busy = null;
-        // Only back-to-back crashes give up on the worker.
-        if (code === 0) deaths = 0;
-      });
-      return job;
-    },
-    // Starts the replacement for a worker that crashed mid-job; call once that job is settled.
-    resume() {
-      if (!replacementPending) return;
-      replacementPending = false;
-      if (!closed) start();
+      if (!worker) return attempt(fallback, false);
+      const speak = workerJob(worker, request, () => recycle(worker));
+      // Only back-to-back crashes give up on the worker.
+      speak.once('close', code => { if (code === 0) deaths = 0; });
+      inUse = worker;
+      try {
+        await attempt({name: 'piper worker', child: speak}, false);
+      } catch (e) {
+        if (!crashed(worker)) throw e;
+        await attempt(fallback, true);
+      } finally {
+        inUse = null;
+        if (crashed(worker)) replace();
+      }
     },
     close() {
       closed = true;
@@ -203,10 +199,9 @@ function piperWorker(command, models) {
 
 // Sends one request to the Piper worker and returns the job shaped like a spawned narrator, so run()
 // handles both alike. stdout carries the job's PCM and ends with it; close reports 0 on the end
-// frame, 1 on a failed frame, and non-zero if the worker exits mid-job (crashed is set unless the pool
-// stopped it, which recycled() tells). kill() stops the worker through recycle(), so it is replaced and
-// not counted as a crash.
-function workerJob(worker, request, {recycle, recycled}) {
+// frame, 1 on a failed frame, and non-zero if the worker exits mid-job. kill() stops the worker
+// through recycle(), so it is replaced and not counted as a crash.
+function workerJob(worker, request, recycle) {
   const out = new PassThrough();
   const {stdout} = worker;
   let done = false;
@@ -216,7 +211,6 @@ function workerJob(worker, request, {recycle, recycled}) {
   const job = Object.defineProperties(new EventEmitter(), Object.getOwnPropertyDescriptors({
     stdin: null,
     stdout: out,
-    crashed: false,
     get pid() { return worker.pid; },
     get killed() { return killed; },
     get exitCode() { return done ? code : worker.exitCode; },
@@ -254,10 +248,7 @@ function workerJob(worker, request, {recycle, recycled}) {
     onDone: ok => finish(ok ? 0 : 1),
   });
   // The worker exiting mid-job is a failure even with code 0: the narration is cut short.
-  const died = (exit, signal) => {
-    job.crashed = !recycled();
-    finish(exit === 0 ? 1 : exit, signal);
-  };
+  const died = (exit, signal) => finish(exit === 0 ? 1 : exit, signal);
   out.on('drain', resume);
   out.on('close', () => { if (!done) resume(); });
   stdout.on('data', read);
@@ -267,13 +258,21 @@ function workerJob(worker, request, {recycle, recycled}) {
   return job;
 }
 
+// Why a job can no longer start a run (its error message), or null if it can.
+const lateReason = (job, deadline) => (job.cancelled ? CANCELLED : Date.now() >= deadline ? TIMED_OUT : null);
+
 // Pipes the narrator's raw audio into ffmpeg. Rejects if either exits non-zero, on
 // cancel, or once the deadline (a timestamp) passes; when one fails the other is stopped too. Each step
 // is a process to spawn ({command, args}) or one already running ({child, name}, such as
 // a Piper worker job); the narrator gets input on stdin if it has one.
 function run(job, narrator, ffmpeg, input, deadline) {
   return new Promise((resolve, reject) => {
-    if (Date.now() >= deadline) return reject(new Error(TIMED_OUT));
+    // Too late to start: a narrator already running (a worker job holding its request) is stopped.
+    const late = lateReason(job, deadline);
+    if (late) {
+      stop(narrator.child);
+      return reject(new Error(late));
+    }
     const steps = [narrator, ffmpeg].map(step => ({name: step.name ?? path.basename(step.command), ...step, code: null, done: false}));
     const [speak, encode] = steps;
     // Engines can echo the input text on stderr.
@@ -296,7 +295,7 @@ function run(job, narrator, ffmpeg, input, deadline) {
       if (code !== 0) stopRest();
       if (!steps.every(s => s.done)) return;
       clearTimeout(timer);
-      if (job.cancelled) reject(new Error('Generation cancelled.'));
+      if (job.cancelled) reject(new Error(CANCELLED));
       else if (timedOut) reject(new Error(TIMED_OUT));
       else if (steps.every(s => s.code === 0)) resolve();
       else {
@@ -474,10 +473,6 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
           '--length_scale', String(1 / speed),
           '--sentence_silence', String(pause),
         ];
-      // Same text and settings either way; the worker matches `piper --output-raw` (see piper_worker.py).
-      const piperJob = voice.engine === 'piper'
-        ? piper?.job({model: piperModel(voice), length_scale: 1 / speed, sentence_silence: pause, text: text.toWellFormed() + '\n'})
-        : null;
       const narrator = {command: process.env.PYTHON_BIN || 'python3', args};
       // -y: a retry's ffmpeg overwrites the partial MP3 of the failed attempt.
       const encoder = {
@@ -488,26 +483,28 @@ export function createServer({voicesDir = process.env.SV_VOICES_DIR || path.join
           '-codec:a', 'libmp3lame', '-b:a', '48k', '-f', 'mp3', partial,
         ],
       };
-      const attempt = speak => run(job, speak, encoder, text + '\n', deadline);
-      try {
-        await attempt(piperJob ? {name: 'piper worker', child: piperJob} : narrator);
-      } catch (e) {
+      const attempt = (step, retry) => {
         // A worker that died by itself mid-job gets one retry as its own Piper process, in the time left.
-        if (!piperJob?.crashed || job.cancelled) throw e;
-        console.error(`storyvoice job ${job.id}: the Piper worker died; retrying with one Piper process`);
-        await attempt(narrator);
-      } finally {
-        // A worker that crashed on this job is replaced only now, after any retry.
-        piper?.resume();
+        if (retry && !lateReason(job, deadline)) {
+          console.error(`storyvoice job ${job.id}: the Piper worker died; retrying with one Piper process`);
+        }
+        return run(job, step, encoder, text + '\n', deadline);
+      };
+      if (piper && voice.engine === 'piper') {
+        // Same text and settings either way; the worker matches `piper --output-raw` (see piper_worker.py).
+        const request = {model: piperModel(voice), length_scale: 1 / speed, sentence_silence: pause, text: text.toWellFormed() + '\n'};
+        await piper.narrate(request, narrator, attempt);
+      } else {
+        await attempt(narrator, false);
       }
       await rename(partial, mp3);
-      if (job.cancelled) throw new Error('Generation cancelled.');
+      if (job.cancelled) throw new Error(CANCELLED);
       job.state = 'ready';
       job.audio = job.id + '.mp3';
     } catch (e) {
       await Promise.all([unlink(partial).catch(() => {}), unlink(mp3).catch(() => {})]);
       job.state = job.cancelled ? 'cancelled' : 'error';
-      job.error = job.cancelled ? 'Generation cancelled.' : (e.code ? FAILED : e.message);
+      job.error = job.cancelled ? CANCELLED : (e.code ? FAILED : e.message);
       // Only an early cancel gives its start back; judged by when it was requested, not when the engines stopped.
       if (job.cancelled && job.cancelledAt - job.start.at < cancelRefundMs) refundStart(job.start);
     } finally {

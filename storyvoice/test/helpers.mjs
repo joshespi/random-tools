@@ -19,7 +19,8 @@ export const canSpawnFakes = process.platform !== 'win32';
 // Run as `piper_worker.py MODEL...` it is the warm Piper worker instead: logs {worker: models, pid},
 // then per JSON request line logs {job: request} and answers with the text as one PCM frame and an
 // end frame. "FAIL" sends a job-failed frame instead of the end frame, "CRASH" exits 1 mid-job,
-// "SLOW"/"STUBBORN" keep sending frames as above. SV_FAKE_WORKER=die makes it exit 1 at start.
+// "QUIT" exits 1 just after the end frame, "SLOW"/"STUBBORN" keep sending frames as above.
+// SV_FAKE_WORKER=die makes it exit 1 at start.
 const fakePiper = `#!${process.execPath}
 const {appendFileSync} = require('node:fs');
 if (process.argv[2]?.endsWith('piper_worker.py')) {
@@ -43,6 +44,7 @@ if (process.argv[2]?.endsWith('piper_worker.py')) {
         process.stdout.write(size(0xFFFFFFFF));
       } else if (text.includes('SLOW') || text.includes('STUBBORN')) setInterval(() => frame('pcm'), 10);
       else process.stdout.write(size(0));
+      if (text.includes('QUIT')) process.exit(1);
     }
   });
   return;

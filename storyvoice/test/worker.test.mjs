@@ -241,6 +241,7 @@ describe('warm Piper worker', {skip}, () => {
       assert.equal(sv.calls().findLast(c => c.ffmpeg).ffmpeg.at(-1), path.join(sv.audioDir, id + '.mp3.part'));
       const lines = logLines(logged);
       assert.ok(lines.some(l => l.includes(id) && l.includes('exited 1')), lines.join('\n'));
+      assert.ok(lines.some(l => l.includes(id) && l.includes('retrying')), lines.join('\n'));
       assert.ok(lines.every(l => !l.includes('one Piper process per job')), lines.join('\n'));
       // The replacement worker starts only after the retry, so the two never load the models at once.
       await waitForWorkers(sv, 2);
@@ -304,7 +305,7 @@ describe('warm Piper worker', {skip}, () => {
   });
 
   test('a worker that dies after the job\'s time is up is not retried and the job times out', async t => {
-    t.mock.method(console, 'error', () => {});
+    const logged = t.mock.method(console, 'error', () => {});
     const now = Date.now.bind(Date);
     let skew = 0;
     t.mock.method(Date, 'now', () => now() + skew);
@@ -322,6 +323,29 @@ describe('warm Piper worker', {skip}, () => {
       assert.equal(done.error, 'Narration took too long and was stopped. Try a shorter passage.');
       assert.equal(piperSpawns(sv).length, 0);
       assert.equal(existsSync(path.join(sv.audioDir, id + '.mp3')), false);
+      const lines = logLines(logged);
+      assert.ok(lines.every(l => !l.includes('retrying')), lines.join('\n'));
+    } finally {
+      await sv.close();
+    }
+  });
+
+  test('a worker that dies just after a job\'s audio is not retried and is replaced once', async t => {
+    t.mock.method(console, 'error', () => {});
+    const sv = await startServer(WORKER);
+    try {
+      await waitForWorkers(sv, 1);
+      const {body: {id}} = await post(sv.request, '/api/generate', {...VALID, text: 'QUIT story'});
+      assert.equal((await waitForJob(sv.request, id)).state, 'ready');
+      assert.equal((await sv.request({path: `/audio/${id}.mp3`})).raw, 'ID3');
+      assert.equal(piperSpawns(sv).length, 0);
+      await waitForWorkers(sv, 2);
+      await sleep(100);
+      assert.equal(workers(sv).length, 2);
+
+      const next = await post(sv.request, '/api/generate', VALID);
+      assert.equal((await waitForJob(sv.request, next.body.id)).state, 'ready');
+      assert.equal(piperSpawns(sv).length, 0);
     } finally {
       await sv.close();
     }

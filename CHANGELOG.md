@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-21
+
+### Changed
+
+- Storyvoice: the Piper worker pool owns the crash retry and worker replacement; no behavior change.
+- Storyvoice: read-aloud reader logic moved into `readaloud-core.js` with unit tests.
+- Storyvoice: JS and Python sentence splitters share one set of test cases.
+
 ## [1.2.0] - 2026-12-19
 
 ### Added
@@ -61,7 +69,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Sidebar shell with a copper theme and semantic color tokens.
 - CI checks and automatic deploys with rollback.
 
-[Unreleased]: https://github.com/joshespi/random-tools/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/joshespi/random-tools/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/joshespi/random-tools/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/joshespi/random-tools/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/joshespi/random-tools/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/joshespi/random-tools/releases/tag/v1.0.0
