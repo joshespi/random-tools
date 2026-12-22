@@ -1,7 +1,8 @@
-# Deploys: server-pull timer
+# Deploys: server-pull timer (optional)
 
-`.github/workflows/ci.yml` only runs checks. Production deploys are done by the
-server: a systemd timer on core-services runs `scripts/deploy-pull.sh` every 2
+The main deploy path is CI's `deploy` job on the self-hosted runner; see
+[deploy-runner.md](deploy-runner.md). This timer is an alternative, not
+installed today: a systemd timer on core-services runs `scripts/deploy-pull.sh` every 2
 minutes as the deploy user, in the prod checkout.
 
 ## How to deploy
