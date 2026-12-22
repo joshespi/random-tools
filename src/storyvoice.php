@@ -118,7 +118,7 @@ const SAMPLE = 'The last light in the valley belonged to a house that nobody rem
 const $ = id => document.getElementById(id);
 
 const hasSpeech = 'speechSynthesis' in window;
-let deviceVoices = [], reading = null, readRun = 0;
+let deviceVoices = [];
 let voices = [], maxChars = 20000, ttlHours = 24, job = null, poll = null, working = false, pollFails = 0, draftTimer = null;
 // Set when Cancel is clicked before /generate has returned a job id.
 let cancelPending = false;
@@ -330,98 +330,51 @@ function setReadingUI(on) {
     if (!on) $('nowReadingBox').classList.add('hidden');
 }
 
-function showNowReading() {
-    const { sentences, items, i } = reading;
-    const n = items[i].sentence;
+function showNowReading(item, sentences) {
+    const n = item.sentence;
     $('nowReading').textContent = sentences[n].text;
     $('nowCount').textContent = `Sentence ${n + 1} of ${sentences.length}`;
     $('nowReadingBox').classList.remove('hidden');
 }
 
-function stopReading() {
-    readRun++;
-    if (reading) clearTimeout(reading.timer);
-    reading = null;
-    if (hasSpeech) {
-        speechSynthesis.cancel();
-        speechSynthesis.resume(); // Chrome stays paused after cancel(), which would mute the next run.
-    }
-    setReadingUI(false);
-}
+const reader = createReader({
+    speak({ text, voice, rate, onend, onerror }) {
+        const u = new SpeechSynthesisUtterance(text);
+        u.voice = voice;
+        u.lang = voice.lang;
+        u.rate = rate;
+        u.onend = onend;
+        u.onerror = onerror;
+        speechSynthesis.speak(u);
+    },
+    cancel: () => speechSynthesis.cancel(),
+    pause: () => speechSynthesis.pause(),
+    resume: () => speechSynthesis.resume(),
+    setTimeout, clearTimeout, now: Date.now,
+    getRate: () => Number($('speed').value),
+    getPauseMs: () => Number($('pause').value) * 1000,
+    onStart: () => setReadingUI(true),
+    onPiece: showNowReading,
+    onPause: paused => { $('pauseReadBtn').textContent = paused ? 'Resume' : 'Pause'; },
+    onStop: () => setReadingUI(false),
+    onError: error => showToast(`Read aloud stopped (${error}).`, 'error'),
+});
 
-function speakItem(run) {
-    const item = reading.items[reading.i];
-    const u = new SpeechSynthesisUtterance(item.text);
-    u.voice = reading.voice;
-    u.lang = reading.voice.lang;
-    u.rate = Number($('speed').value);
-    u.onend = () => { if (run === readRun) nextItem(run); };
-    u.onerror = e => {
-        // Pausing can surface as interrupted/canceled; outside interruptions stop the run instead of stalling it.
-        if (run !== readRun || (reading.paused && (e.error === 'canceled' || e.error === 'interrupted'))) return;
-        stopReading();
-        showToast(`Read aloud stopped (${e.error}).`, 'error');
-    };
-    showNowReading();
-    speechSynthesis.speak(u);
-}
-
-function nextItem(run) {
-    const item = reading.items[reading.i++];
-    if (reading.i >= reading.items.length) { stopReading(); return; }
-    const gap = item.isSentenceEnd ? Number($('pause').value) * 1000 : 0;
-    // Pause landed as the piece ended: park the gap so Resume continues from here.
-    if (reading.paused) Object.assign(reading, { inGap: true, gapLeft: gap });
-    else if (gap > 0) waitGap(run, gap);
-    else speakItem(run);
-}
-
-function waitGap(run, ms) {
-    clearTimeout(reading.timer);
-    reading.inGap = true;
-    reading.gapEnds = Date.now() + ms;
-    reading.timer = setTimeout(() => {
-        if (run !== readRun) return;
-        reading.inGap = false;
-        reading.timer = null;
-        speakItem(run);
-    }, ms);
-}
-
+// Called straight from the click: Safari only allows speech started by a user action, and start() speaks synchronously.
 function startReading() {
-    stopReading();
     const voice = deviceVoices.find(v => voiceKey(v) === $('deviceVoice').value);
     const sentences = splitSentences($('story').value);
     const items = chunkLong(sentences);
     if (!voice) return;
     if (!items.length) { showToast('There is nothing to read aloud.'); return; }
-    reading = { sentences, items, i: 0, voice, timer: null, inGap: false, gapEnds: 0, gapLeft: 0, paused: false };
-    setReadingUI(true);
-    // Called straight from the click: Safari only allows speech started by a user action.
-    speakItem(readRun);
-}
-
-function togglePause() {
-    if (!reading) return;
-    reading.paused = !reading.paused;
-    $('pauseReadBtn').textContent = reading.paused ? 'Resume' : 'Pause';
-    if (reading.paused) {
-        if (reading.inGap) {
-            clearTimeout(reading.timer);
-            reading.timer = null;
-            reading.gapLeft = Math.max(0, reading.gapEnds - Date.now());
-        } else speechSynthesis.pause();
-    } else {
-        speechSynthesis.resume();
-        if (reading.inGap) waitGap(readRun, reading.gapLeft);
-    }
+    reader.start(items, sentences, voice);
 }
 
 $('readBtn').onclick = startReading;
-$('pauseReadBtn').onclick = togglePause;
-$('stopReadBtn').onclick = stopReading;
+$('pauseReadBtn').onclick = () => reader.togglePause();
+$('stopReadBtn').onclick = () => reader.stop();
 $('deviceVoice').addEventListener('change', updateControls);
-addEventListener('pagehide', stopReading);
+addEventListener('pagehide', () => reader.stop());
 
 if (hasSpeech) {
     speechSynthesis.addEventListener('voiceschanged', () => fillDeviceVoices(true));
