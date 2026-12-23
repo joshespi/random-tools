@@ -196,7 +196,7 @@ jobs:
       cancel-in-progress: false
     env:
       REF: ${{ needs.gate.outputs.ref }}
-      DEPLOY_SSH: ssh -i /home/runner/.ssh/deploy -o BatchMode=yes joshe@192.168.86.42
+      DEPLOY_SSH: ssh -i /home/runner/.ssh/deploy -o BatchMode=yes joshe@apps
     steps:
       # deploy-app on the server runs scripts/deploy.sh against $REF. There is
       # no database here, so nothing to back up or migrate.

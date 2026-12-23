@@ -3,7 +3,7 @@
 `.github/workflows/ci.yml` checks every PR and push on GitHub's runners. A `v*`
 tag on main, or a merged PR labelled `deploy`, then runs the `deploy` job on a
 self-hosted runner in the homelab. That job SSHes to core-services
-(`joshe@192.168.86.42`) and calls `deploy-app random-tools <ref>`. If that
+(`joshe@apps`) and calls `deploy-app random-tools <ref>`. If that
 fails, the job calls `deploy-app random-tools rollback`, which puts the code
 back on the previous commit (and rebuilds the images to match) if that deploy
 got as far as checking out new code.
@@ -26,6 +26,11 @@ runner name, labels and `deploy-app` case are new.
 
 A runner on a personal account belongs to one repo, so this repo needs its own.
 Run it as the same `runner` user so it reuses `/home/runner/.ssh/deploy`.
+
+`apps` is the name the job uses for core-services. It must resolve on the
+runner machine, and the `runner` user's `known_hosts` must hold its host key
+under that name: the job runs SSH with `BatchMode=yes`, so it fails instead of
+asking about an unknown host.
 
 Get a registration token: repo **Settings → Actions → Runners → New
 self-hosted runner** (Linux x64). It shows the current version and checksum;

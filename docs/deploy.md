@@ -91,17 +91,19 @@ the docker socket and write to the checkout in the user's home.
 A `src/VERSION` left by an old `deploy.sh` is gitignored and kept out of the
 image by `.dockerignore`; delete it at leisure.
 
-## Retired: CI deploy via self-hosted runner
+## Switching from the CI runner to this timer
 
-The old path had CI `gate` and `deploy` jobs run on a self-hosted runner that
-SSHed to core-services and called `deploy-app random-tools <ref>`, on a `v*`
-tag or a merged PR labelled `deploy`. The jobs are gone from `ci.yml`. It was
-retired because the repo is public: a fork PR runs its own copy of `ci.yml`, so
-it could ask for the runner's labels and run code as `runner`, which held the
-deploy key and reached the LAN.
+CI's `gate` and `deploy` jobs are the path in use today: on a `v*` tag or a
+merged PR labelled `deploy`, the self-hosted runner SSHes to core-services and
+calls `deploy-app random-tools <ref>`. The reason to switch is that the repo is
+public: a fork PR runs its own copy of `ci.yml`, so it can ask for the runner's
+labels and run code as `runner`, which holds the deploy key and reaches the LAN.
 
-### Host cleanup checklist (owner)
+### Cleanup checklist (owner)
 
+Only after the timer is installed and has deployed a few tags cleanly:
+
+- [ ] Delete the `gate` and `deploy` jobs from `.github/workflows/ci.yml`.
 - [ ] Unregister and remove the runner: in
   `/home/runner/actions-runner-random-tools`, `sudo ./svc.sh stop && sudo
   ./svc.sh uninstall`, then `./config.sh remove --token <TOKEN>` (token from
@@ -116,7 +118,7 @@ deploy key and reached the LAN.
 
 ### Going back
 
-To return to CI deploys, restore the `gate` and `deploy` jobs from git history
+To return to CI deploys after that cleanup, restore the `gate` and `deploy` jobs from git history
 of `.github/workflows/ci.yml`, re-register the runner and `deploy-app` case,
 recreate the `production` environment and `deploy` label, and `sudo systemctl
 disable --now random-tools-deploy.timer`. (While both paths are active, each

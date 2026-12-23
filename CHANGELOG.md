@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-22
+
+### Changed
+
+- Deploys: CI's `deploy` job reaches core-services by the name `apps` instead of its LAN IP. The runner must resolve that name and have its host key in `known_hosts`.
+- Docs: `docs/deploy.md` describes the CI runner as the deploy path in use, with the timer as the planned switch.
+
 ## [1.2.2] - 2026-12-21
 
 ### Fixed
@@ -75,7 +82,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Sidebar shell with a copper theme and semantic color tokens.
 - CI checks and automatic deploys with rollback.
 
-[Unreleased]: https://github.com/joshespi/random-tools/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/joshespi/random-tools/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/joshespi/random-tools/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/joshespi/random-tools/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/joshespi/random-tools/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/joshespi/random-tools/compare/v1.1.0...v1.2.0
